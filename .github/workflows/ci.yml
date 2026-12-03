@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    name: core (flix-web-core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download flix.jar 0.81.0
+        run: curl -L -o /tmp/flix.jar https://github.com/flix/flix/releases/download/v0.81.0/flix.jar
+      - name: flix check
+        working-directory: packages/flix-web-core
+        run: java -jar /tmp/flix.jar check
+      - name: flix test
+        working-directory: packages/flix-web-core
+        run: java -jar /tmp/flix.jar test
+      - name: check-plain
+        working-directory: packages/flix-web-core
+        run: bash scripts/check-plain.sh
+      - name: build-pkg
+        working-directory: packages/flix-web-core
+        run: java -jar /tmp/flix.jar build-pkg
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: flix-web-core-fpkg
+          path: packages/flix-web-core/artifact/package.fpkg
+
+  integration:
+    name: integration (core + jdk together)
+    runs-on: ubuntu-latest
+    needs: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Run integration build
+        run: bash scripts/build-integration.sh
+
+  jdk:
+    name: jdk (flix-web-jdk)
+    runs-on: ubuntu-latest
+    needs: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download flix.jar 0.81.0
+        run: curl -L -o /tmp/flix.jar https://github.com/flix/flix/releases/download/v0.81.0/flix.jar
+      - name: flix check
+        working-directory: packages/flix-web-jdk
+        run: java -jar /tmp/flix.jar check
+      - name: flix test
+        working-directory: packages/flix-web-jdk
+        run: java -jar /tmp/flix.jar test

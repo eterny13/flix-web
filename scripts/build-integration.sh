@@ -1,0 +1,96 @@
+#!/bin/sh
+# build-integration.sh — assembles core + jdk into a single temporary project
+# and runs check / test / server startup + curl without a GitHub dependency.
+# Flix has no local-path dependencies, so the jdk package alone cannot be
+# checked before core is published. This script covers that gap.
+# Usage: FLIX_JAR=/path/to/flix.jar bash scripts/build-integration.sh
+# (if unspecified, uses /tmp/flix-web-ci/flix.jar and downloads it if missing)
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FLIX_JAR="${FLIX_JAR:-/tmp/flix-web-ci/flix.jar}"
+WORK="/tmp/flix-web-integration"
+
+if [ ! -f "$FLIX_JAR" ]; then
+    mkdir -p "$(dirname "$FLIX_JAR")"
+    echo "Downloading flix.jar 0.81.0 to $FLIX_JAR ..."
+    curl -L -o "$FLIX_JAR" "https://github.com/flix/flix/releases/download/v0.81.0/flix.jar"
+fi
+
+echo "=== Assembling integration project in $WORK ==="
+rm -rf "$WORK"
+mkdir -p "$WORK/src/Web" "$WORK/test" "$WORK/scripts"
+cp "$ROOT/packages/flix-web-core/src/Web.flix" "$WORK/src/"
+cp "$ROOT/packages/flix-web-core/src/Web/"*.flix "$WORK/src/Web/"
+cp "$ROOT/packages/flix-web-core/test/TestRouter.flix" "$WORK/test/"
+cp "$ROOT/packages/flix-web-core/scripts/check-plain.sh" "$WORK/scripts/"
+cp "$ROOT/packages/flix-web-jdk/src/Main.flix" "$WORK/src/"
+cp "$ROOT/packages/flix-web-jdk/test/TestJdk.flix" "$WORK/test/"
+# The jdk side reads the core through the core:: mount. In the integration
+# project the core lives in the same project, so strip the mount prefix.
+sed -i 's/core:://g' "$WORK/src/Main.flix" "$WORK/test/TestJdk.flix"
+cat > "$WORK/flix.toml" <<'EOF'
+[package]
+version = "0.1.0"
+flix = "0.81.0"
+EOF
+
+cd "$WORK"
+
+echo "=== flix check ==="
+java -jar "$FLIX_JAR" check
+echo "=== flix test ==="
+java -jar "$FLIX_JAR" test
+echo "=== check-plain ==="
+bash scripts/check-plain.sh
+
+echo "=== server + curl ==="
+java -jar "$FLIX_JAR" run > server.log 2>&1 &
+SRV=$!
+trap 'kill $SRV 2>/dev/null || true' EXIT
+UP=0
+i=0
+while [ "$i" -lt 24 ]; do
+    sleep 5
+    i=$((i + 1))
+    if curl -s http://localhost:8080/health >/dev/null 2>&1; then
+        UP=1
+        echo "Server up after $((i * 5))s"
+        break
+    fi
+done
+if [ "$UP" -ne 1 ]; then
+    echo "Server did not come up. server.log:" >&2
+    cat server.log >&2
+    exit 1
+fi
+
+# method path expected-status body-substring
+check() {
+    method="$1"; path="$2"; want="$3"; want_body="$4"
+    got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "http://localhost:8080$path")"
+    body="$(cat /tmp/flix-web-body.txt)"
+    if [ "$got" != "$want" ]; then
+        echo "FAIL: $method $path -> $got (expected $want)" >&2
+        exit 1
+    fi
+    case "$body" in
+        *"$want_body"*) echo "OK: $method $path -> $got $body" ;;
+        *) echo "FAIL: $method $path body '$body' (expected to contain '$want_body')" >&2; exit 1 ;;
+    esac
+}
+
+check GET / 200 "Hello, Flix!"
+check GET /health 200 '{"status":"ok"}'
+check GET /users/42 200 "User 42"
+check GET /users 405 "Method Not Allowed"
+check GET "/search?q=flix" 200 "Search: flix"
+check GET /search 200 "Search: (empty)"
+check GET /nope 404 "Not Found"
+check GET /users/42/posts 404 "Not Found"
+check POST / 405 "Method Not Allowed"
+check POST /users 201 "Created: "
+
+kill $SRV 2>/dev/null || true
+trap - EXIT
+echo "=== integration: ALL OK ==="

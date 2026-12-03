@@ -1,0 +1,50 @@
+/// HTTP responses. Plain core: no Java import, no effect.
+pub mod Web.Response {
+    /// A response: status, content type, and body.
+    /// Follows the standard library shape for HttpRequest /
+    /// HttpResponse: a single-case enum holding a record.
+    pub enum Response({
+        status      = Int32,
+        contentType = String,
+        body        = String
+    })
+
+    /// Returns the status code of the response `r`.
+    pub def status(r: Response): Int32 = match r {
+        case Response(x) => x#status
+    }
+
+    /// Returns the content type of the response `r`.
+    pub def contentType(r: Response): String = match r {
+        case Response(x) => x#contentType
+    }
+
+    /// Returns the body of the response `r`.
+    pub def body(r: Response): String = match r {
+        case Response(x) => x#body
+    }
+
+    /// Builds a response with the given status, content type, body.
+    pub def mk(status: Int32, contentType: String, body: String): Response =
+        Response({ status = status, contentType = contentType, body = body })
+
+    /// 200 with a plain-text body.
+    pub def ok(body: String): Response =
+        mk(200, "text/plain; charset=utf-8", body)
+
+    /// 200 with a JSON body.
+    pub def json(body: String): Response =
+        mk(200, "application/json; charset=utf-8", body)
+
+    /// 201 with a plain-text body.
+    pub def created(body: String): Response =
+        mk(201, "text/plain; charset=utf-8", body)
+
+    /// 404 Not Found.
+    pub def notFound(): Response =
+        mk(404, "text/plain; charset=utf-8", "Not Found")
+
+    /// 405 Method Not Allowed.
+    pub def methodNotAllowed(): Response =
+        mk(405, "text/plain; charset=utf-8", "Method Not Allowed")
+}

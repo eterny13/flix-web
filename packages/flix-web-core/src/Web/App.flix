@@ -1,0 +1,29 @@
+/// Demo application: the route table used by main.
+/// Plain core: the routes are data, the handlers are pure.
+pub mod Web.App {
+    use Web.Method.{Get, Post}
+    use Web.Request.Request
+    use Web.Response.Response
+    use Web.Route.{Route, get, post, router}
+
+    /// The demo route table.
+    pub def app(): List[Route] =
+        get("/", _ -> Response.ok("Hello, Flix!")) ::
+        get("/health", _ -> Response.json("{\"status\":\"ok\"}")) ::
+        get("/users/{id}", req ->
+            match Request.param("id", req) {
+                case Some(id) => Response.ok("User ${id}")
+                case None => Response.notFound()
+            }) ::
+        get("/search", req ->
+            match Request.queryParam("q", req) {
+                case Some(q) => Response.ok("Search: ${q}")
+                case None => Response.ok("Search: (empty)")
+            }) ::
+        post("/users", req -> Response.created("Created: ${Request.body(req)}")) ::
+        Nil
+
+    /// Handles one request through the demo route table.
+    pub def handle(req: Request): Response =
+        router(app(), req)
+}

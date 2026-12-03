@@ -1,0 +1,68 @@
+# flix-web
+
+A thin, Ktor-style web library for Flix. Flix 0.81.0 / Java 21.
+
+It follows the officially recommended two-package split. The core stays `plain`, and Java interop is isolated in an `unrestricted` adapter.
+
+| Package | Contents | Security |
+|---|---|---|
+| `packages/flix-web-core` | `Request` / `Response` / `Route` types, pure router, path and query parsing | `plain` |
+| `packages/flix-web-jdk` | JDK `HttpServer` adapter. `serve(port, routes)` | `unrestricted` (your own code is always treated this way) |
+
+## Layout
+
+```
+flix-web/
+  README.md
+  LICENSE
+  .github/workflows/ci.yml     # 3 jobs: core / integration / jdk
+  scripts/
+    ci-local.sh                # runs the same checks as CI locally
+    build-integration.sh       # assembles core + adapter into a temporary project and verifies it
+  packages/
+    flix-web-core/             # public package 1
+      flix.toml
+      src/Web.flix, src/Web/{Method,Request,Response,Route,App}.flix
+      test/TestRouter.flix     # 20 tests
+      scripts/check-plain.sh
+    flix-web-jdk/              # public package 2
+      flix.toml                # declares the GitHub dependency on core
+      src/Main.flix
+      test/TestJdk.flix        # 4 tests
+```
+
+The spec lives at `~/workspace/goals/flix-web-application-library/files/flix-web-spec.md` (working notes outside this repository). It is planned to move to `docs/spec.md` when published.
+
+## Local checks
+
+```sh
+bash scripts/ci-local.sh
+```
+
+The script downloads `flix.jar` (v0.81.0) to `/tmp/flix-web-ci/flix.jar`. If you already have it, pass `FLIX_JAR=/path/to/flix.jar bash scripts/ci-local.sh`.
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) has 3 jobs.
+
+- `core` — the core's `check` / `test` / `check-plain` / `build-pkg`. Saves `package.fpkg` as an artifact.
+- `integration` — assembles core + adapter with `scripts/build-integration.sh` and runs `check` / `test` / server startup + 10 curl checks. This is a real behavior check that passes even before core is published.
+- `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.1.0 from GitHub.
+
+## Publishing
+
+Flix dependencies only support packages published on GitHub; there are no local-path dependencies. The packages were published in this order (completed on 2026-12-03).
+
+1. Create the `github:eterny13/flix-web-core` repository, put the contents of `packages/flix-web-core/` into it, and publish v0.1.0 with `flix release`.
+2. Create the `github:eterny13/flix-web-jdk` repository, put the contents of `packages/flix-web-jdk/` into it, and publish v0.1.0 with `flix release`.
+
+## Demo
+
+```sh
+cd packages/flix-web-jdk
+java -jar flix.jar run
+curl -i http://localhost:8080/users/42   # 200 User 42
+curl -i "http://localhost:8080/search?q=flix"  # 200 Search: flix
+```
+
+Before core is published, `scripts/build-integration.sh` runs the same demo in a temporary project.
