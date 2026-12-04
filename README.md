@@ -47,14 +47,14 @@ GitHub Actions (`.github/workflows/ci.yml`) has 3 jobs.
 
 - `core` — the core's `check` / `test` / `check-plain` / `build-pkg`. Saves `package.fpkg` as an artifact.
 - `integration` — assembles core + adapter with `scripts/build-integration.sh` and runs `check` / `test` / server startup + 10 curl checks. This is a real behavior check that passes even before core is published.
-- `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.1.0 from GitHub.
+- `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.2.0 from GitHub.
 
 ## Publishing
 
 Flix dependencies only support packages published on GitHub; there are no local-path dependencies. The packages were published in this order (completed on 2026-12-03).
 
-1. Create the `github:eterny13/flix-web-core` repository, put the contents of `packages/flix-web-core/` into it, and publish v0.1.0 with `flix release`.
-2. Create the `github:eterny13/flix-web-jdk` repository, put the contents of `packages/flix-web-jdk/` into it, and publish v0.1.0 with `flix release`.
+1. Create the `github:eterny13/flix-web-core` repository, put the contents of `packages/flix-web-core/` into it, and publish v0.2.0 with `flix release`.
+2. Create the `github:eterny13/flix-web-jdk` repository, put the contents of `packages/flix-web-jdk/` into it, and publish v0.2.0 with `flix release`.
 
 ## Demo
 
