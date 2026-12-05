@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package to release"
+        required: true
+        type: choice
+        options:
+          - core
+          - jdk
+      version:
+        description: "Version to release (e.g. 0.x.x, without leading v)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+    steps:
+      - name: Check out the monorepo
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Download flix.jar 0.81.0
+        run: |
+          curl -L -o flix.jar https://github.com/flix/flix/releases/download/v0.81.0/flix.jar
+          java -jar flix.jar --version
+
+      - name: Resolve package paths
+        id: pkg
+        run: |
+          if [ "${{ inputs.package }}" = "core" ]; then
+            echo "dir=packages/flix-web-core" >> "$GITHUB_OUTPUT"
+            echo "repo=eterny13/flix-web-core" >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=packages/flix-web-jdk" >> "$GITHUB_OUTPUT"
+            echo "repo=eterny13/flix-web-jdk" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate version input
+        run: |
+          if ! printf '%s' "${{ inputs.version }}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "version must look like 0.2.0" >&2
+            exit 1
+          fi
+          declared="$(grep -E '^version *= *"' "${{ steps.pkg.outputs.dir }}/flix.toml" | sed -E 's/.*\"([^\"]+)\"/\1/')"
+          if [ "$declared" != "${{ inputs.version }}" ]; then
+            echo "flix.toml declares $declared but input is ${{ inputs.version }}; bump the version in a PR first" >&2
+            exit 1
+          fi
+
+      - name: flix check and test (release gate)
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        run: |
+          java -jar ../../flix.jar check
+          java -jar ../../flix.jar test
+
+      - name: check-plain (core only)
+        if: inputs.package == 'core'
+        working-directory: packages/flix-web-core
+        run: bash scripts/check-plain.sh
+
+      - name: Check out the package repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pkg.outputs.repo }}
+          token: ${{ secrets.RELEASE_PAT }}
+          path: package-repo
+
+      - name: Sync source into the package repo and push
+        id: sync
+        run: |
+          rsync -a --delete \
+            --exclude='.git' --exclude='lib' --exclude='artifact' --exclude='flix.jar' \
+            "${{ steps.pkg.outputs.dir }}/" package-repo/
+          cd package-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes to sync"
+          else
+            git commit -m "Release ${{ inputs.version }}: sync from flix-web"
+            git push origin main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the package
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        run: java -jar ../../flix.jar build-pkg
+
+      - name: Create the GitHub release
+        run: |
+          gh release create "v${{ inputs.version }}" \
+            --repo "${{ steps.pkg.outputs.repo }}" \
+            --target "${{ steps.sync.outputs.sha }}" \
+            --title "v${{ inputs.version }}" \
+            --notes "Release v${{ inputs.version }} of ${{ steps.pkg.outputs.repo }}." \
+            "${{ steps.pkg.outputs.dir }}/artifact/package.fpkg" \
+            "${{ steps.pkg.outputs.dir }}/flix.toml"
