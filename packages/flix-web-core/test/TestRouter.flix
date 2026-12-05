@@ -1,7 +1,7 @@
 use Assert.{assertEq, assertTrue}
 use Web.App.{app, handle}
 use Web.Method.{Get, Post}
-use Web.Request.{Request, mk, parseQuery}
+use Web.Request.{Request, mk, parseQuery, percentDecode, withHeaders, withParams, headers, header, method, path, queryParams, params}
 use Web.Response.{Response, status, body}
 use Web.Route.{matchPattern, router, segments}
 
@@ -117,3 +117,56 @@ def testSegmentsRoot(): Unit \ Assert =
 @Test
 def testSegmentsTwo(): Unit \ Assert =
     assertEq(expected = "users" :: "42" :: Nil, segments("/users/42"))
+
+@Test
+def testPercentDecodeAsciiAndEmpty(): Unit \ Assert =
+    assertEq(expected = "", percentDecode(""));
+    assertEq(expected = "hello", percentDecode("hello"))
+
+@Test
+def testPercentDecodeSpaceAndHexCases(): Unit \ Assert =
+    assertEq(expected = "hello world", percentDecode("hello%20world"));
+    assertEq(expected = "a/b/c", percentDecode("a%2fb%2Fc"))
+
+@Test
+def testPercentDecodeUtf8Multibyte(): Unit \ Assert =
+    assertEq(expected = "日本語", percentDecode("%E6%97%A5%E6%9C%AC%E8%AA%9E"));
+    assertEq(expected = "あ い", percentDecode("あ%20い"))
+
+@Test
+def testPercentDecodeIncompleteAndInvalid(): Unit \ Assert =
+    assertEq(expected = "abc%", percentDecode("abc%"));
+    assertEq(expected = "abc%2", percentDecode("abc%2"));
+    assertEq(expected = "%ZZ", percentDecode("%ZZ"));
+    assertEq(expected = "% ", percentDecode("%%20"))
+
+@Test
+def testParseQueryPercentDecoded(): Unit \ Assert =
+    let q = parseQuery("q=hello%20world&ja=%E6%97%A5%E6%9C%AC%E8%AA%9E&a%20b=1%202&token=abc==");
+    assertEq(expected = Some("hello world"), Map.get("q", q));
+    assertEq(expected = Some("日本語"), Map.get("ja", q));
+    assertEq(expected = Some("1 2"), Map.get("a b", q));
+    assertEq(expected = Some("abc=="), Map.get("token", q))
+
+@Test
+def testRouterSearchQueryUtf8(): Unit \ Assert =
+    let res = handle(reqWithQuery(Get, "/search", "q=%E6%97%A5%E6%9C%AC%E8%AA%9E"));
+    assertEq(expected = "Search: 日本語", body(res))
+
+@Test
+def testWithHeadersAndHeaderLookup(): Unit \ Assert =
+    let r0 = withParams(
+        Map.singleton("id", "42"),
+        mk(Post, "/users", parseQuery("q=a%20b"), "alice")
+    );
+    let hs = Map.singleton("Content-Type", "application/json" :: Nil);
+    let r1 = withHeaders(hs, r0);
+    assertEq(expected = hs, headers(r1));
+    assertEq(expected = Some("application/json"), header("Content-Type", r1));
+    assertEq(expected = Some("application/json"), header("content-type", r1));
+    assertEq(expected = None, header("X-Missing", r1));
+    assertTrue(Web.Method.eq(Post, method(r1)));
+    assertEq(expected = "/users", path(r1));
+    assertEq(expected = Some("a b"), Map.get("q", queryParams(r1)));
+    assertEq(expected = Some("42"), Map.get("id", params(r1)));
+    assertEq(expected = "alice", Web.Request.body(r1))

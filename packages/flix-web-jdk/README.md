@@ -4,17 +4,17 @@ The JDK `HttpServer` adapter for `flix-web-core`. All Java interop is confined h
 
 ## What's included
 
-- `Main.flix` — `serve(port, routes)` / `appHandler` / `toRequest` / `respond`. `main` is just `serve(8080, app())`.
-- `test/TestJdk.flix` — 4 tests that exercise the core's demo routes through the adapter.
+- `Main.flix` — `serve(port, routes)` / `appHandler` / `toRequest` / `readBody` / `readHeaders` / `formatLog` / `respond`. `main` is just `serve(8080, app())`. It reads the UTF-8 request body, forwards the `Content-Type` request header, and logs one line per request (`METHOD /path -> status`).
+- `test/TestJdk.flix` — 12 tests covering core routing, log formatting, query decoding, header passing, and live JDK `HttpServer` request/response behavior.
 
 ## Dependencies
 
 ```toml
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.1.0", mount = "core", security = "plain" }
+"github:eterny13/flix-web-core" = { version = "0.2.0", mount = "core", security = "plain" }
 ```
 
-Flix dependencies only support packages published on GitHub; there are no local-path dependencies. This package resolves `flix-web-core` v0.1.0 from GitHub.
+Flix dependencies only support packages published on GitHub; there are no local-path dependencies. This package resolves `flix-web-core` v0.2.0 from GitHub.
 
 ## How to verify without a published core
 
@@ -24,11 +24,10 @@ Flix dependencies only support packages published on GitHub; there are no local-
 
 ```sh
 java -jar flix.jar check
-java -jar flix.jar test        # 4 tests
+java -jar flix.jar test        # 12 tests
 java -jar flix.jar run         # starts at http://localhost:8080/
 ```
 
 ## Limitations
 
-- The request body is not read yet. `POST /users` returns 201, but the submitted body is not appended after `Created: `.
-- Request headers are not copied into `Request` yet.
+- Only the `Content-Type` request header is forwarded into `Request` in Step 3; arbitrary request headers are not copied yet.

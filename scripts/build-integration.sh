@@ -28,10 +28,12 @@ cp "$ROOT/packages/flix-web-jdk/src/Main.flix" "$WORK/src/"
 cp "$ROOT/packages/flix-web-jdk/test/TestJdk.flix" "$WORK/test/"
 # The jdk side reads the core through the core:: mount. In the integration
 # project the core lives in the same project, so strip the mount prefix.
-sed -i 's/core:://g' "$WORK/src/Main.flix" "$WORK/test/TestJdk.flix"
+for f in "$WORK/src/Main.flix" "$WORK/test/TestJdk.flix"; do
+    sed 's/core:://g' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+done
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
-version = "0.1.0"
+version = "0.2.0"
 flix = "0.81.0"
 EOF
 
@@ -65,10 +67,14 @@ if [ "$UP" -ne 1 ]; then
     exit 1
 fi
 
-# method path expected-status body-substring
+# method path expected-status body-substring [data]
 check() {
-    method="$1"; path="$2"; want="$3"; want_body="$4"
-    got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "http://localhost:8080$path")"
+    method="$1"; path="$2"; want="$3"; want_body="$4"; data="${5:-}"
+    if [ -n "$data" ]; then
+        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" -d "$data" "http://localhost:8080$path")"
+    else
+        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "http://localhost:8080$path")"
+    fi
     body="$(cat /tmp/flix-web-body.txt)"
     if [ "$got" != "$want" ]; then
         echo "FAIL: $method $path -> $got (expected $want)" >&2
@@ -85,12 +91,27 @@ check GET /health 200 '{"status":"ok"}'
 check GET /users/42 200 "User 42"
 check GET /users 405 "Method Not Allowed"
 check GET "/search?q=flix" 200 "Search: flix"
+check GET "/search?q=hello%20world" 200 "Search: hello world"
+check GET "/search?q=%E6%97%A5%E6%9C%AC%E8%AA%9E" 200 "Search: 日本語"
 check GET /search 200 "Search: (empty)"
 check GET /nope 404 "Not Found"
 check GET /users/42/posts 404 "Not Found"
 check POST / 405 "Method Not Allowed"
-check POST /users 201 "Created: "
+check POST /users 201 "Created: alice" "alice"
+check POST /users 201 "Created: アリス" "アリス"
 
 kill $SRV 2>/dev/null || true
+wait $SRV 2>/dev/null || true
 trap - EXIT
+
+for expected_log in "POST /users -> 201" "GET / -> 200"; do
+    if grep -Fq "$expected_log" server.log; then
+        echo "OK: server.log contains '$expected_log'"
+    else
+        echo "FAIL: server.log missing '$expected_log'. server.log:" >&2
+        cat server.log >&2
+        exit 1
+    fi
+done
+
 echo "=== integration: ALL OK ==="

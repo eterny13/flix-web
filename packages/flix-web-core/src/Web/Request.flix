@@ -65,6 +65,21 @@ pub mod Web.Request {
     pub def queryParam(name: String, r: Request): Option[String] =
         Map.get(name, queryParams(r))
 
+    /// Returns the first value for header `name` (case-insensitive), or None if absent.
+    pub def header(name: String, r: Request): Option[String] =
+        findHeader(String.toLowerCase(name), Map.toList(headers(r)))
+
+    /// Searches header entries case-insensitively and returns the first value.
+    def findHeader(targetLower: String, entries: List[(String, List[String])]): Option[String] =
+        match entries {
+            case Nil => None
+            case (k, vs) :: rest =>
+                if (String.toLowerCase(k) == targetLower)
+                    List.head(vs)
+                else
+                    findHeader(targetLower, rest)
+        }
+
     /// Returns a copy of `r` with path parameters `ps`.
     pub def withParams(ps: Map[String, String], r: Request): Request =
         match r {
@@ -78,21 +93,66 @@ pub mod Web.Request {
             })
         }
 
+    /// Returns a copy of `r` with headers `hs`.
+    pub def withHeaders(hs: Map[String, List[String]], r: Request): Request =
+        match r {
+            case Request(x) => Request({
+                method = x#method,
+                path = x#path,
+                queryParams = x#queryParams,
+                headers = hs,
+                params = x#params,
+                body = x#body
+            })
+        }
+
+    /// Decodes percent-encoded UTF-8 sequences such as "%20" or "%E3%81%82"
+    /// byte by byte. Incomplete or invalid "%" sequences are kept as-is.
+    pub def percentDecode(s: String): String =
+        let bs = Vector.toList(String.toBytes(s));
+        String.fromBytes(List.toVector(decodeBytes(bs, Nil)))
+
+    /// Walks raw UTF-8 bytes, decoding valid "%HH" triples into single bytes.
+    def decodeBytes(bs: List[Int8], acc: List[Int8]): List[Int8] =
+        match bs {
+            case Nil => List.reverse(acc)
+            case 37i8 :: h1 :: h2 :: rest =>
+                match (hexDigit(h1), hexDigit(h2)) {
+                    case (Some(hi), Some(lo)) =>
+                        let decoded = Int32.truncateToInt8(hi * 16 + lo);
+                        decodeBytes(rest, decoded :: acc)
+                    case _ =>
+                        decodeBytes(h1 :: h2 :: rest, 37i8 :: acc)
+                }
+            case b :: rest =>
+                decodeBytes(rest, b :: acc)
+        }
+
+    /// Converts an ASCII hex digit byte ('0'-'9', 'A'-'F', 'a'-'f')
+    /// to 0..15, or None otherwise.
+    def hexDigit(b: Int8): Option[Int32] =
+        let n = Int8.toInt32(b);
+        if (n >= 48 and n <= 57)       Some(n - 48)
+        else if (n >= 65 and n <= 70)  Some(n - 65 + 10)
+        else if (n >= 97 and n <= 102) Some(n - 97 + 10)
+        else None
+
     /// Parses a raw query string such as "q=flix&lang=en"
-    /// (without the leading "?") into a map.
+    /// (without the leading "?") into a map, percent-decoding keys and values.
     /// A pair without "=" gets the empty value.
-    /// Note: values are not percent-decoded in Step 2.
     pub def parseQuery(raw: String): Map[String, String] =
         if (String.isEmpty(raw))
             Map.empty()
         else
             List.foldLeft(addPair, Map.empty(), String.splitOn(substr = "&", raw))
 
-    /// Adds one "k=v" pair to the query map `acc`.
+    /// Adds one "k=v" pair to the query map `acc`, percent-decoding key and value.
     def addPair(acc: Map[String, String], pair: String): Map[String, String] =
         match String.splitOn(substr = "=", pair) {
-            case Nil       => acc
-            case k :: Nil  => Map.insert(k, "", acc)
-            case k :: v :: _ => Map.insert(k, v, acc)
+            case Nil            => acc
+            case k :: Nil       => Map.insert(percentDecode(k), "", acc)
+            case k :: v :: rest =>
+                let rawVal = List.join("=", v :: rest);
+                Map.insert(percentDecode(k), percentDecode(rawVal), acc)
         }
 }
