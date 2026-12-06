@@ -33,7 +33,7 @@ for f in "$WORK/src/Main.flix" "$WORK/test/TestJdk.flix"; do
 done
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
-version = "0.2.0"
+version = "0.3.0"
 flix = "0.81.0"
 EOF
 
@@ -100,11 +100,26 @@ check POST / 405 "Method Not Allowed"
 check POST /users 201 "Created: alice" "alice"
 check POST /users 201 "Created: アリス" "アリス"
 
+echo "=== JSON echo + response headers ==="
+echo_code="$(curl -s -o /tmp/flix-web-json-body.txt -D /tmp/flix-web-json-headers.txt -w "%{http_code}" -X POST -H 'Content-Type: application/json' -d '{"name":"alice"}' http://localhost:8080/echo)"
+echo_body="$(cat /tmp/flix-web-json-body.txt)"
+echo_content_type="$(awk '/^[Cc]ontent-[Tt]ype:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-json-headers.txt)"
+if [ "$echo_code" != "200" ] || [ "$echo_body" != '{"name":"alice"}' ]; then
+    echo "FAIL: POST /echo -> $echo_code, Content-Type '$echo_content_type', body '$echo_body'" >&2
+    exit 1
+fi
+case "$echo_content_type" in
+    application/json*) echo "OK: POST /echo -> $echo_code Content-Type: $echo_content_type $echo_body" ;;
+    *) echo "FAIL: POST /echo returned Content-Type '$echo_content_type'" >&2; exit 1 ;;
+esac
+
+check POST /echo 400 "Bad Request" "{invalid"
+
 kill $SRV 2>/dev/null || true
 wait $SRV 2>/dev/null || true
 trap - EXIT
 
-for expected_log in "POST /users -> 201" "GET / -> 200"; do
+for expected_log in "POST /users -> 201" "POST /echo -> 200" "GET / -> 200"; do
     if grep -Fq "$expected_log" server.log; then
         echo "OK: server.log contains '$expected_log'"
     else

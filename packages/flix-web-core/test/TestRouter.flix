@@ -2,8 +2,9 @@ use Assert.{assertEq, assertTrue}
 use Web.App.{app, handle}
 use Web.Method.{Get, Post}
 use Web.Request.{Request, mk, parseQuery, percentDecode, withHeaders, withParams, headers, header, method, path, queryParams, params}
-use Web.Response.{Response, status, body}
+use Web.Response.{Response, status, contentType, body}
 use Web.Route.{matchPattern, router, segments}
+use Util.Json.{JObject, JString, parse, toCompactString}
 
 def req(method: Web.Method.Method, path: String): Request =
     mk(method, path, Map.empty(), "")
@@ -29,7 +30,54 @@ def testRouterHealth(): Unit \ Assert =
 @Test
 def testRouterHealthBody(): Unit \ Assert =
     let res = handle(req(Get, "/health"));
-    assertEq(expected = "{\"status\":\"ok\"}", body(res))
+    assertEq(expected = "{\"status\":\"ok\"}", body(res));
+    assertEq(expected = "application/json; charset=utf-8", contentType(res));
+    match parse(body(res)) {
+        case Ok(JObject(fields)) => assertEq(expected = Some(JString("ok")), Map.get("status", fields))
+        case _ => assertTrue(false)
+    }
+
+@Test
+def testRequestJsonBody(): Unit \ Assert =
+    let r = mk(Post, "/echo", Map.empty(), "{\"name\":\"alice\"}");
+    match Web.Request.jsonBody(r) {
+        case Ok(JObject(fields)) => assertEq(expected = Some(JString("alice")), Map.get("name", fields))
+        case _ => assertTrue(false)
+    }
+
+@Test
+def testRequestJsonBodyMalformed(): Unit \ Assert =
+    let r = mk(Post, "/echo", Map.empty(), "{invalid");
+    match Web.Request.jsonBody(r) {
+        case Err(_) => assertTrue(true)
+        case Ok(_) => assertTrue(false)
+    }
+
+@Test
+def testJsonParseCompactRoundTrip(): Unit \ Assert =
+    match parse("{\"z\":1,\"a\":[true,null]}") {
+        case Ok(value) =>
+            let encoded = toCompactString(value);
+            assertEq(expected = "{\"a\":[true,null],\"z\":1}", encoded);
+            match parse(encoded) {
+                case Ok(reparsed) => assertEq(expected = value, reparsed)
+                case Err(_) => assertTrue(false)
+            }
+        case Err(_) => assertTrue(false)
+    }
+
+@Test
+def testRouterEchoJson(): Unit \ Assert =
+    let r = mk(Post, "/echo", Map.empty(), "{\"name\":\"alice\"}");
+    let res = handle(r);
+    assertEq(expected = 200, status(res));
+    assertEq(expected = "application/json; charset=utf-8", contentType(res));
+    assertEq(expected = "{\"name\":\"alice\"}", body(res))
+
+@Test
+def testRouterEchoMalformedJsonIsBadRequest(): Unit \ Assert =
+    let r = mk(Post, "/echo", Map.empty(), "{invalid");
+    assertEq(expected = 400, status(handle(r)))
 
 @Test
 def testRouterUserParam(): Unit \ Assert =

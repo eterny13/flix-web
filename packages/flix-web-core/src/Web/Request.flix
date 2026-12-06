@@ -1,6 +1,7 @@
 /// HTTP requests. Plain core: no Java import, no effect.
 pub mod Web.Request {
     use Web.Method.Method
+    use Util.Json.{Json, JsonError}
 
     /// A request: method, path, query map, headers, path
     /// parameters (filled in by the router), and body.
@@ -56,6 +57,10 @@ pub mod Web.Request {
     pub def body(r: Request): String = match r {
         case Request(x) => x#body
     }
+
+    /// Parses the request body as JSON.
+    pub def jsonBody(r: Request): Result[JsonError, Json] =
+        Json.parse(body(r))
 
     /// Returns the path parameter `name`, or None if absent.
     pub def param(name: String, r: Request): Option[String] =

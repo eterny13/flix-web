@@ -5,11 +5,17 @@ pub mod Web.App {
     use Web.Request.Request
     use Web.Response.Response
     use Web.Route.{Route, get, post, router}
+    use Util.Json.{JObject, JString}
 
     /// The demo route table.
     pub def app(): List[Route] =
         get("/", _ -> Response.ok("Hello, Flix!")) ::
-        get("/health", _ -> Response.json("{\"status\":\"ok\"}")) ::
+        get("/health", _ -> Response.jsonOf(JObject(Map.singleton("status", JString("ok"))))) ::
+        post("/echo", req ->
+            match Request.jsonBody(req) {
+                case Ok(json) => Response.jsonOf(json)
+                case Err(_) => Response.mk(400, "text/plain; charset=utf-8", "Bad Request")
+            }) ::
         get("/users/{id}", req ->
             match Request.param("id", req) {
                 case Some(id) => Response.ok("User ${id}")
