@@ -1,5 +1,6 @@
 /// HTTP responses. Plain core: no Java import, no effect.
 pub mod Web.Response {
+    use Util.Json.Json
     /// A response: status, content type, and body.
     /// Follows the standard library shape for HttpRequest /
     /// HttpResponse: a single-case enum holding a record.
@@ -35,6 +36,10 @@ pub mod Web.Response {
     /// 200 with a JSON body.
     pub def json(body: String): Response =
         mk(200, "application/json; charset=utf-8", body)
+
+    /// 200 with a JSON value encoded as compact JSON.
+    pub def jsonOf(value: Json): Response =
+        mk(200, "application/json; charset=utf-8", Json.toCompactString(value))
 
     /// 201 with a plain-text body.
     pub def created(body: String): Response =
