@@ -218,3 +218,64 @@ def testWithHeadersAndHeaderLookup(): Unit \ Assert =
     assertEq(expected = Some("a b"), Map.get("q", queryParams(r1)));
     assertEq(expected = Some("42"), Map.get("id", params(r1)));
     assertEq(expected = "alice", Web.Request.body(r1))
+
+def userReq(b: String): Request = mk(Post, "/users-json", Map.empty(), b)
+
+@Test
+def testJsonDecodeUser(): Unit \ Assert =
+    let r: Result[Util.Json.JsonError, Web.User.User] = Web.Request.jsonDecode(userReq("{\"name\":\"alice\",\"age\":30}"));
+    match r {
+        case Ok(u) => assertEq(expected = Web.User.mk("alice", 30), u)
+        case Err(_) => assertTrue(false)
+    }
+
+@Test
+def testJsonDecodeMissingKey(): Unit \ Assert =
+    let r: Result[Util.Json.JsonError, Web.User.User] = Web.Request.jsonDecode(userReq("{\"name\":\"alice\"}"));
+    match r {
+        case Err(e) => assertEq(expected = "missing key 'age'", ToString.toString(e))
+        case Ok(_) => assertTrue(false)
+    }
+
+@Test
+def testJsonDecodeTypeMismatch(): Unit \ Assert =
+    let r: Result[Util.Json.JsonError, Web.User.User] = Web.Request.jsonDecode(userReq("{\"name\":\"alice\",\"age\":\"x\"}"));
+    assertTrue(Result.isErr(r))
+
+@Test
+def testJsonDecodeMalformed(): Unit \ Assert =
+    let r: Result[Util.Json.JsonError, Web.User.User] = Web.Request.jsonDecode(userReq("{bad"));
+    assertTrue(Result.isErr(r))
+
+@Test
+def testJsonOfValue(): Unit \ Assert =
+    let res = Web.Response.jsonOfValue(Web.User.mk("alice", 30));
+    assertEq(expected = 200, status(res));
+    assertEq(expected = "application/json; charset=utf-8", contentType(res));
+    assertEq(expected = "{\"age\":30,\"name\":\"alice\"}", body(res))
+
+@Test
+def testCreatedJsonOfValue(): Unit \ Assert =
+    assertEq(expected = 201, status(Web.Response.createdJsonOfValue(Web.User.mk("a", 1))))
+
+@Test
+def testBadRequestJson(): Unit \ Assert =
+    let res = Web.Response.badRequestJson("oops");
+    assertEq(expected = 400, status(res));
+    assertEq(expected = "{\"error\":\"oops\"}", body(res))
+
+@Test
+def testRouterUsersJsonOk(): Unit \ Assert =
+    let res = handle(userReq("{\"name\":\"alice\",\"age\":30}"));
+    assertEq(expected = 201, status(res));
+    assertEq(expected = "{\"age\":30,\"name\":\"alice\"}", body(res))
+
+@Test
+def testRouterUsersJsonMissingKey(): Unit \ Assert =
+    let res = handle(userReq("{\"name\":\"alice\"}"));
+    assertEq(expected = 400, status(res));
+    assertEq(expected = "{\"error\":\"missing key 'age'\"}", body(res))
+
+@Test
+def testRouterUsersJsonMalformed(): Unit \ Assert =
+    assertEq(expected = 400, status(handle(userReq("{bad"))))

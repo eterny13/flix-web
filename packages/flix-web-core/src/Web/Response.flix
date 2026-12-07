@@ -1,6 +1,8 @@
 /// HTTP responses. Plain core: no Java import, no effect.
 pub mod Web.Response {
     use Util.Json.Json
+    use Util.Json.ToJson
+    use Util.Json.ToJson.toJson
     /// A response: status, content type, and body.
     /// Follows the standard library shape for HttpRequest /
     /// HttpResponse: a single-case enum holding a record.
@@ -40,6 +42,19 @@ pub mod Web.Response {
     /// 200 with a JSON value encoded as compact JSON.
     pub def jsonOf(value: Json): Response =
         mk(200, "application/json; charset=utf-8", Json.toCompactString(value))
+
+    /// 200 with `value` encoded through its ToJson instance.
+    pub def jsonOfValue(value: a): Response with ToJson[a] =
+        jsonOf(toJson(value))
+
+    /// 201 with `value` encoded through its ToJson instance.
+    pub def createdJsonOfValue(value: a): Response with ToJson[a] =
+        mk(201, "application/json; charset=utf-8", Json.toCompactString(toJson(value)))
+
+    /// 400 with a body of the form {"error": message}.
+    pub def badRequestJson(message: String): Response =
+        mk(400, "application/json; charset=utf-8",
+            Json.toCompactString(Json.JObject(Map.singleton("error", Json.JString(message)))))
 
     /// 201 with a plain-text body.
     pub def created(body: String): Response =

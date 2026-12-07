@@ -6,6 +6,7 @@ pub mod Web.App {
     use Web.Response.Response
     use Web.Route.{Route, get, post, router}
     use Util.Json.{JObject, JString}
+    use Web.User.User
 
     /// The demo route table.
     pub def app(): List[Route] =
@@ -27,6 +28,11 @@ pub mod Web.App {
                 case None => Response.ok("Search: (empty)")
             }) ::
         post("/users", req -> Response.created("Created: ${Request.body(req)}")) ::
+        post("/users-json", req ->
+            match (Request.jsonDecode(req): Result[Util.Json.JsonError, User]) {
+                case Ok(u) => Response.createdJsonOfValue(u)
+                case Err(e) => Response.badRequestJson(ToString.toString(e))
+            }) ::
         Nil
 
     /// Handles one request through the demo route table.
