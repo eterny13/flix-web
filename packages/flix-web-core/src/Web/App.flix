@@ -4,12 +4,50 @@ pub mod Web.App {
     use Web.Method.{Get, Post}
     use Web.Request.Request
     use Web.Response.Response
-    use Web.Route.{Route, get, post, router}
+    use Web.Route.{Route, Handler, get, post, put, delete, router}
+    use Web.Middleware.{wrapRoutes, withResponseHeader, requireJson}
+    use Util.Json.{Json, JNumber}
+    use Util.Json.ToJson
     use Util.Json.{JObject, JString}
     use Web.User.User
 
-    /// The demo route table.
+    /// The demo route table. Every response carries
+    /// `X-Content-Type-Options: nosniff` (a middleware applied to all routes).
     pub def app(): List[Route] =
+        wrapRoutes(withResponseHeader("X-Content-Type-Options", "nosniff"), routes())
+
+    /// Runs `h` only for JSON requests (415 otherwise).
+    def jsonOnly(h: Handler): Handler =
+        let mw = requireJson();
+        mw(h)
+
+    /// Adds `"id": id` to a JSON object; other values pass through.
+    def withId(id: Int32, json: Json): Json =
+        match json {
+            case JObject(m) => JObject(Map.insert("id", ToJson.toJson(id), m))
+            case other => other
+        }
+
+    /// PUT /users/{id}: decodes a User from the body and echoes it with the id.
+    def updateUser(req: Request): Response =
+        match Request.requireInt32Param("id", req) {
+            case Err(res) => res
+            case Ok(id) =>
+                match (Request.jsonDecodeStrict(req): Result[Response, User]) {
+                    case Err(res) => res
+                    case Ok(u) => Response.jsonOf(withId(id, ToJson.toJson(u)))
+                }
+        }
+
+    /// DELETE /users/{id}: 204 No Content for a valid id.
+    def deleteUser(req: Request): Response =
+        match Request.requireInt32Param("id", req) {
+            case Err(res) => res
+            case Ok(_) => Response.noContent()
+        }
+
+    /// The routes before middleware is applied.
+    def routes(): List[Route] =
         get("/", _ -> Response.ok("Hello, Flix!")) ::
         get("/health", _ -> Response.jsonOf(JObject(Map.singleton("status", JString("ok"))))) ::
         post("/echo", req ->
@@ -27,6 +65,8 @@ pub mod Web.App {
                 case Some(q) => Response.ok("Search: ${q}")
                 case None => Response.ok("Search: (empty)")
             }) ::
+        put("/users/{id}", jsonOnly(updateUser)) ::
+        delete("/users/{id}", deleteUser) ::
         post("/users", req -> Response.created("Created: ${Request.body(req)}")) ::
         post("/users-json", req ->
             match (Request.jsonDecodeStrict(req): Result[Response, User]) {

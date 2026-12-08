@@ -33,7 +33,7 @@ for f in "$WORK/src/Main.flix" "$WORK/test/TestJdk.flix"; do
 done
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
-version = "0.4.0"
+version = "0.5.0"
 flix = "0.81.0"
 EOF
 
@@ -122,6 +122,15 @@ check POST /users-json 201 '{"age":30,"name":"alice"}' '{"name":"alice","age":30
 check POST /users-json 400 "{\"error\":\"missing key 'age'\"}" '{"name":"alice"}' application/json
 check POST /users-json 400 "error" '{bad' application/json
 
+echo "=== JSON errors, PUT / DELETE, typed path params ==="
+check GET /nope 404 '{"error":"Not Found"}'
+check GET /users 405 '{"error":"Method Not Allowed"}'
+check PUT /users/7 200 '{"age":30,"id":7,"name":"alice"}' '{"name":"alice","age":30}' application/json
+check PUT /users/abc 400 "invalid path parameter" '{"name":"alice","age":30}' application/json
+check PUT /users/7 415 "unsupported media type" '{}' text/plain
+check DELETE /users/7 204 ""
+check DELETE /users/abc 400 "invalid path parameter"
+
 echo "=== content type check (415) ==="
 check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}' text/plain
 # curl -d without -H sends application/x-www-form-urlencoded, which must be rejected too.
@@ -140,7 +149,7 @@ kill $SRV 2>/dev/null || true
 wait $SRV 2>/dev/null || true
 trap - EXIT
 
-for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "GET / -> 200"; do
+for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "DELETE /users/7 -> 204" "PUT /users/7 -> 200" "GET / -> 200"; do
     if grep -Fq "$expected_log" server.log; then
         echo "OK: server.log contains '$expected_log'"
     else
