@@ -131,6 +131,28 @@ check PUT /users/7 415 "unsupported media type" '{}' text/plain
 check DELETE /users/7 204 ""
 check DELETE /users/abc 400 "invalid path parameter"
 
+echo "=== response headers (Allow, middleware, 204) ==="
+hdr() { curl -s -D - -o /dev/null -X "$1" "http://localhost:8080$2"; }
+want_hdr() {
+    out="$(hdr "$1" "$2")"
+    if printf '%s' "$out" | grep -qi "^$3: $4"; then
+        echo "OK: $1 $2 has header '$3: $4'"
+    else
+        echo "FAIL: $1 $2 lacks header '$3: $4'. Got:" >&2
+        printf '%s\n' "$out" >&2
+        exit 1
+    fi
+}
+want_hdr POST /users/42 Allow "GET, PUT, DELETE"
+want_hdr GET /users Allow "POST"
+want_hdr GET / X-Content-Type-Options nosniff
+want_hdr DELETE /users/7 X-Content-Type-Options nosniff
+if hdr DELETE /users/7 | grep -qi '^content-type:'; then
+    echo "FAIL: DELETE /users/7 (204) must not send Content-Type" >&2
+    exit 1
+fi
+echo "OK: DELETE /users/7 (204) sends no Content-Type"
+
 echo "=== content type check (415) ==="
 check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}' text/plain
 # curl -d without -H sends application/x-www-form-urlencoded, which must be rejected too.
