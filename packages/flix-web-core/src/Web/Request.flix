@@ -2,6 +2,8 @@
 pub mod Web.Request {
     use Web.Method.Method
     use Util.Json.{Json, JsonError}
+    use Util.Json.FromJson
+    use Util.Json.FromJson.fromJson
 
     /// A request: method, path, query map, headers, path
     /// parameters (filled in by the router), and body.
@@ -61,6 +63,14 @@ pub mod Web.Request {
     /// Parses the request body as JSON.
     pub def jsonBody(r: Request): Result[JsonError, Json] =
         Json.parse(body(r))
+
+    /// Parses the body as JSON and decodes it to `a` through FromJson.
+    /// Parse and decode failures are both returned as Err.
+    pub def jsonDecode(r: Request): Result[JsonError, a] with FromJson[a] =
+        match jsonBody(r) {
+            case Ok(j) => fromJson(j)
+            case Err(e) => Err(e)
+        }
 
     /// Returns the path parameter `name`, or None if absent.
     pub def param(name: String, r: Request): Option[String] =

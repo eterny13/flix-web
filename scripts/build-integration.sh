@@ -115,6 +115,11 @@ esac
 
 check POST /echo 400 "Bad Request" "{invalid"
 
+echo "=== typed JSON ==="
+check POST /users-json 201 '{"age":30,"name":"alice"}' '{"name":"alice","age":30}'
+check POST /users-json 400 "{\"error\":\"missing key 'age'\"}" '{"name":"alice"}'
+check POST /users-json 400 "" '{bad' 
+
 kill $SRV 2>/dev/null || true
 wait $SRV 2>/dev/null || true
 trap - EXIT
