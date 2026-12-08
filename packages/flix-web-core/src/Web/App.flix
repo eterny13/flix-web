@@ -29,9 +29,9 @@ pub mod Web.App {
             }) ::
         post("/users", req -> Response.created("Created: ${Request.body(req)}")) ::
         post("/users-json", req ->
-            match (Request.jsonDecode(req): Result[Util.Json.JsonError, User]) {
+            match (Request.jsonDecodeStrict(req): Result[Response, User]) {
                 case Ok(u) => Response.createdJsonOfValue(u)
-                case Err(e) => Response.badRequestJson(ToString.toString(e))
+                case Err(res) => res
             }) ::
         Nil
 
