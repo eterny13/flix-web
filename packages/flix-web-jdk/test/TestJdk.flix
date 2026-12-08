@@ -204,3 +204,10 @@ def testJdkHttpBodyTooLarge(): Unit \ { Assert, IO } =
         sendRequestH(port, "POST", "/len", Nil, Some("0123456789abcdefX"))
     );
     assertEq(expected = (413, "{\"error\":\"payload too large\"}"), (code, respBody))
+
+@Test
+def testJdkHttpUsersJsonUnsupportedMediaType(): Unit \ { Assert, IO } =
+    let (code, _) = withTestServer(app(), port ->
+        sendRequestH(port, "POST", "/users-json", ("Content-Type", "text/plain") :: Nil, Some("{}"))
+    );
+    assertEq(expected = 415, code)
