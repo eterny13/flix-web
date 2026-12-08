@@ -5,7 +5,7 @@ The JDK `HttpServer` adapter for `flix-web-core`. All Java interop is confined h
 ## What's included
 
 - `Main.flix` — `serve(port, routes)` / `appHandler` / `toRequest` / `readBody` / `readHeaders` / `formatLog` / `respond`. `main` is just `serve(8080, app())`. It reads the UTF-8 request body, forwards the `Content-Type` request header, and logs one line per request (`METHOD /path -> status`).
-- `test/TestJdk.flix` — 17 tests covering core routing, log formatting, query decoding, header passing, and live JDK `HttpServer` request/response behavior.
+- `test/TestJdk.flix` — 16 tests covering core routing, log formatting, query decoding, header passing, and live JDK `HttpServer` request/response behavior.
 
 ## Dependencies
 
@@ -24,7 +24,7 @@ Flix dependencies only support packages published on GitHub; there are no local-
 
 ```sh
 java -jar flix.jar check
-java -jar flix.jar test        # 17 tests
+java -jar flix.jar test        # 16 tests
 java -jar flix.jar run         # starts at http://localhost:8080/
 ```
 

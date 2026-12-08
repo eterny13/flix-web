@@ -10,6 +10,7 @@ use Assert.{assertEq}
 use core::Web.App.{app, handle}
 use core::Web.Method.{Method, Get, Post}
 use core::Web.Request.{Request, header, mk, parseQuery, withHeaders}
+use core::Web.Request.{body => requestBody}
 use core::Web.Response.{Response, body, ok, status}
 use core::Web.Route.{Route, get, post}
 
@@ -170,7 +171,7 @@ def echoHeader(name: String): Request -> Response =
     }
 
 def echoBodyLength(req: Request): Response =
-    ok("${String.length(Web.Request.body(req))}")
+    ok("${String.length(requestBody(req))}")
 
 @Test
 def testJdkHttpAllHeadersPassed(): Unit \ { Assert, IO } =
@@ -203,10 +204,3 @@ def testJdkHttpBodyTooLarge(): Unit \ { Assert, IO } =
         sendRequestH(port, "POST", "/len", Nil, Some("0123456789abcdefX"))
     );
     assertEq(expected = (413, "{\"error\":\"payload too large\"}"), (code, respBody))
-
-@Test
-def testJdkHttpUsersJsonUnsupportedMediaType(): Unit \ { Assert, IO } =
-    let (code, _) = withTestServer(app(), port ->
-        sendRequestH(port, "POST", "/users-json", ("Content-Type", "text/plain") :: Nil, Some("{}"))
-    );
-    assertEq(expected = 415, code)

@@ -28,7 +28,7 @@ flix-web/
     flix-web-jdk/              # public package 2
       flix.toml                # declares the GitHub dependency on core
       src/Main.flix
-      test/TestJdk.flix        # 17 tests
+      test/TestJdk.flix        # 16 tests
 ```
 
 The spec lives at `~/workspace/goals/flix-web-application-library/files/flix-web-spec.md` (working notes outside this repository). It is planned to move to `docs/spec.md` when published.
