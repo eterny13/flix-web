@@ -29,10 +29,10 @@ jobs:
       GH_TOKEN: ${{ secrets.RELEASE_PAT }}
     steps:
       - name: Check out the monorepo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -77,7 +77,7 @@ jobs:
         run: bash scripts/check-plain.sh
 
       - name: Check out the package repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ${{ steps.pkg.outputs.repo }}
           token: ${{ secrets.RELEASE_PAT }}
