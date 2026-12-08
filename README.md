@@ -22,8 +22,8 @@ flix-web/
   packages/
     flix-web-core/             # public package 1
       flix.toml
-      src/Web.flix, src/Web/{Method,Request,Response,Route,App}.flix
-      test/TestRouter.flix     # 51 tests
+      src/Web.flix, src/Web/{Method,Request,Response,Route,Middleware,User,App}.flix
+      test/TestRouter.flix     # 71 tests
       scripts/check-plain.sh
     flix-web-jdk/              # public package 2
       flix.toml                # declares the GitHub dependency on core
@@ -53,7 +53,7 @@ GitHub Actions (`.github/workflows/ci.yml`) has 3 jobs.
 
 Flix dependencies only support packages published on GitHub; there are no local-path dependencies. The standalone `flix-web-core` and `flix-web-jdk` repositories were created and their v0.2.0 packages published on 2026-12-03.
 
-Core v0.4.0 (typed JSON, Content-Type checks) is released. It checks the package, syncs it to the standalone core repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core`. The next JDK release is v0.3.0 (all request headers, 1 MiB body limit, core v0.4.0). After this change is merged, run the `Release` workflow with package `jdk` and version `0.3.0`; the `RELEASE_PAT` secret also needs write access to `eterny13/flix-web-jdk`.
+Core v0.4.0 and JDK v0.3.0 are released. The next core release is v0.5.0 (response headers, `Allow`, middleware, JSON 404/405, typed path parameters, PUT/DELETE demo). The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
 
 ## Demo
 

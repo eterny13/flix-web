@@ -108,6 +108,23 @@ pub mod Web.Request {
     pub def param(name: String, r: Request): Option[String] =
         Map.get(name, params(r))
 
+    /// Returns the path parameter `name` as an Int32, or None if it is
+    /// absent or not an integer.
+    pub def paramInt32(name: String, r: Request): Option[Int32] =
+        match param(name, r) {
+            case Some(s) => Int32.fromString(s)
+            case None => None
+        }
+
+    /// Like `paramInt32`, but returns a ready-made 400 {"error": "..."}
+    /// response when the parameter is absent or not an integer.
+    pub def requireInt32Param(name: String, r: Request): Result[Response, Int32] =
+        match paramInt32(name, r) {
+            case Some(n) => Ok(n)
+            case None =>
+                Err(Web.Response.badRequestJson("invalid path parameter '${name}': expected an integer"))
+        }
+
     /// Returns the query value `name`, or None if absent.
     pub def queryParam(name: String, r: Request): Option[String] =
         Map.get(name, queryParams(r))

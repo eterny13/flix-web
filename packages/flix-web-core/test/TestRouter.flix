@@ -3,7 +3,7 @@ use Web.App.{app, handle}
 use Web.Method.{Get, Post}
 use Web.Request.{Request, mk, parseQuery, percentDecode, withHeaders, withParams, headers, header, method, path, queryParams, params}
 use Web.Response.{Response, status, contentType, body}
-use Web.Route.{matchPattern, router, segments}
+use Web.Route.{get, matchPattern, router, segments}
 use Util.Json.{JObject, JString, parse, toCompactString}
 
 def req(method: Web.Method.Method, path: String): Request =
@@ -346,3 +346,133 @@ def testErrorJson(): Unit \ Assert =
     let res = Web.Response.errorJson(418, "teapot");
     assertEq(expected = 418, status(res));
     assertEq(expected = "{\"error\":\"teapot\"}", body(res))
+
+// ---- Step 7: response headers, Allow, JSON 404/405, int params, PUT/DELETE, middleware
+
+def jsonReq(method: Web.Method.Method, path: String, b: String): Request =
+    withHeaders(Map.singleton("Content-Type", "application/json" :: Nil), mk(method, path, Map.empty(), b))
+
+@Test
+def testResponseMkHasNoExtraHeaders(): Unit \ Assert =
+    assertTrue(Map.isEmpty(Web.Response.headers(Web.Response.ok("x"))))
+
+@Test
+def testResponseWithHeaderReplacesCaseInsensitively(): Unit \ Assert =
+    let r = Web.Response.withHeader("x-test", "2", Web.Response.withHeader("X-Test", "1", Web.Response.ok("x")));
+    assertEq(expected = Some("2"), Web.Response.header("X-TEST", r));
+    assertEq(expected = 1, Map.size(Web.Response.headers(r)))
+
+@Test
+def testNoContent(): Unit \ Assert =
+    let res = Web.Response.noContent();
+    assertEq(expected = 204, status(res));
+    assertEq(expected = "", body(res))
+
+@Test
+def testNotFoundIsJson(): Unit \ Assert =
+    let res = handle(req(Get, "/nope"));
+    assertEq(expected = 404, status(res));
+    assertEq(expected = "application/json; charset=utf-8", contentType(res));
+    assertEq(expected = "{\"error\":\"Not Found\"}", body(res))
+
+@Test
+def testMethodNotAllowedIsJsonWithAllow(): Unit \ Assert =
+    let res = handle(req(Get, "/users"));
+    assertEq(expected = 405, status(res));
+    assertEq(expected = "{\"error\":\"Method Not Allowed\"}", body(res));
+    assertEq(expected = Some("POST"), Web.Response.header("Allow", res))
+
+@Test
+def testAllowListsEveryMethodForPattern(): Unit \ Assert =
+    let res = handle(req(Post, "/users/42"));
+    assertEq(expected = 405, status(res));
+    assertEq(expected = Some("GET, PUT, DELETE"), Web.Response.header("Allow", res))
+
+@Test
+def testParamInt32(): Unit \ Assert =
+    let r = withParams(Map.singleton("id", "42"), req(Get, "/"));
+    assertEq(expected = Some(42), Web.Request.paramInt32("id", r));
+    assertEq(expected = None, Web.Request.paramInt32("nope", r));
+    let bad = withParams(Map.singleton("id", "abc"), req(Get, "/"));
+    assertEq(expected = None, Web.Request.paramInt32("id", bad))
+
+@Test
+def testRequireInt32ParamBadIs400(): Unit \ Assert =
+    let bad = withParams(Map.singleton("id", "abc"), req(Get, "/"));
+    match Web.Request.requireInt32Param("id", bad) {
+        case Err(res) =>
+            assertEq(expected = 400, status(res));
+            assertEq(expected = "{\"error\":\"invalid path parameter 'id': expected an integer\"}", body(res))
+        case Ok(_) => assertTrue(false)
+    }
+
+@Test
+def testPutUser(): Unit \ Assert =
+    let res = handle(jsonReq(Web.Method.Put, "/users/7", "{\"name\":\"alice\",\"age\":30}"));
+    assertEq(expected = 200, status(res));
+    assertEq(expected = "{\"age\":30,\"id\":7,\"name\":\"alice\"}", body(res))
+
+@Test
+def testPutUserInvalidId(): Unit \ Assert =
+    let res = handle(jsonReq(Web.Method.Put, "/users/abc", "{\"name\":\"alice\",\"age\":30}"));
+    assertEq(expected = 400, status(res))
+
+@Test
+def testPutUserBadBody(): Unit \ Assert =
+    let res = handle(jsonReq(Web.Method.Put, "/users/7", "{\"name\":\"alice\"}"));
+    assertEq(expected = 400, status(res));
+    assertEq(expected = "{\"error\":\"missing key 'age'\"}", body(res))
+
+@Test
+def testPutUserWrongContentTypeIs415(): Unit \ Assert =
+    let r = withHeaders(Map.singleton("Content-Type", "text/plain" :: Nil), mk(Web.Method.Put, "/users/7", Map.empty(), "{}"));
+    assertEq(expected = 415, status(handle(r)))
+
+@Test
+def testDeleteUser(): Unit \ Assert =
+    let res = handle(req(Web.Method.Delete, "/users/7"));
+    assertEq(expected = 204, status(res));
+    assertEq(expected = "", body(res))
+
+@Test
+def testDeleteUserInvalidId(): Unit \ Assert =
+    assertEq(expected = 400, status(handle(req(Web.Method.Delete, "/users/abc"))))
+
+@Test
+def testAppResponsesCarryNosniffHeader(): Unit \ Assert =
+    assertEq(expected = Some("nosniff"), Web.Response.header("X-Content-Type-Options", handle(req(Get, "/"))));
+    assertEq(expected = Some("nosniff"), Web.Response.header("X-Content-Type-Options", handle(req(Web.Method.Delete, "/users/7"))));
+    assertEq(expected = Some("nosniff"), Web.Response.header("x-content-type-options", handle(jsonReq(Post, "/echo", "{}"))))
+
+def okHandler(_r: Request): Response = Web.Response.ok("h")
+
+def appendBody(s: String): Web.Middleware.Middleware =
+    Web.Middleware.mapResponse(r -> Web.Response.mk(status(r), contentType(r), body(r) + s))
+
+@Test
+def testMiddlewareIdentity(): Unit \ Assert =
+    let mw = Web.Middleware.identity();
+    assertEq(expected = "h", body(mw(okHandler)(req(Get, "/"))))
+
+@Test
+def testMiddlewareChainFirstIsOutermost(): Unit \ Assert =
+    let mw = Web.Middleware.chain(appendBody("A") :: appendBody("B") :: Nil);
+    assertEq(expected = "hBA", body(mw(okHandler)(req(Get, "/"))))
+
+@Test
+def testMiddlewareMapRequest(): Unit \ Assert =
+    let mw = Web.Middleware.mapRequest(r -> withParams(Map.singleton("id", "9"), r));
+    let h = r -> Web.Response.ok(Option.getWithDefault("none", Web.Request.param("id", r)));
+    assertEq(expected = "9", body(mw(h)(req(Get, "/"))))
+
+@Test
+def testMiddlewareRequireJson(): Unit \ Assert =
+    let mw = Web.Middleware.requireJson();
+    assertEq(expected = 200, status(mw(okHandler)(req(Get, "/"))));
+    assertEq(expected = 415, status(mw(okHandler)(req(Post, "/"))));
+    assertEq(expected = 200, status(mw(okHandler)(jsonReq(Post, "/", "{}"))))
+
+@Test
+def testMiddlewareWrapRoutes(): Unit \ Assert =
+    let routes = Web.Middleware.wrapRoutes(appendBody("!"), get("/x", okHandler) :: Nil);
+    assertEq(expected = "h!", body(router(routes, req(Get, "/x"))))

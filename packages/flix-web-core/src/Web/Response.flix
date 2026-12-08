@@ -3,13 +3,18 @@ pub mod Web.Response {
     use Util.Json.Json
     use Util.Json.ToJson
     use Util.Json.ToJson.toJson
-    /// A response: status, content type, and body.
+    use Web.Method.Method
+
+    /// A response: status, content type, body, and extra headers.
     /// Follows the standard library shape for HttpRequest /
     /// HttpResponse: a single-case enum holding a record.
+    /// `contentType` is sent as the Content-Type header; `headers`
+    /// holds every other response header.
     pub enum Response({
         status      = Int32,
         contentType = String,
-        body        = String
+        body        = String,
+        headers     = Map[String, List[String]]
     })
 
     /// Returns the status code of the response `r`.
@@ -27,9 +32,47 @@ pub mod Web.Response {
         case Response(x) => x#body
     }
 
+    /// Returns the extra headers of the response `r`
+    /// (everything except Content-Type).
+    pub def headers(r: Response): Map[String, List[String]] = match r {
+        case Response(x) => x#headers
+    }
+
     /// Builds a response with the given status, content type, body.
+    /// It has no extra headers; add them with `withHeader`.
     pub def mk(status: Int32, contentType: String, body: String): Response =
-        Response({ status = status, contentType = contentType, body = body })
+        Response({ status = status, contentType = contentType, body = body, headers = Map.empty() })
+
+    /// Returns a copy of `r` with the header `name` set to `value`.
+    /// An existing header with the same name (case-insensitive) is replaced.
+    pub def withHeader(name: String, value: String, r: Response): Response =
+        match r {
+            case Response(x) =>
+                let lower = String.toLowerCase(name);
+                let kept = Map.filterWithKey((k, _) -> String.toLowerCase(k) != lower, x#headers);
+                Response({
+                    status = x#status,
+                    contentType = x#contentType,
+                    body = x#body,
+                    headers = Map.insert(name, value :: Nil, kept)
+                })
+        }
+
+    /// Returns the first value of the response header `name`
+    /// (case-insensitive), or None if absent.
+    pub def header(name: String, r: Response): Option[String] =
+        findHeader(String.toLowerCase(name), Map.toList(headers(r)))
+
+    /// Searches header entries case-insensitively and returns the first value.
+    def findHeader(targetLower: String, entries: List[(String, List[String])]): Option[String] =
+        match entries {
+            case Nil => None
+            case (k, vs) :: rest =>
+                if (String.toLowerCase(k) == targetLower)
+                    List.head(vs)
+                else
+                    findHeader(targetLower, rest)
+        }
 
     /// 200 with a plain-text body.
     pub def ok(body: String): Response =
@@ -69,11 +112,20 @@ pub mod Web.Response {
     pub def created(body: String): Response =
         mk(201, "text/plain; charset=utf-8", body)
 
-    /// 404 Not Found.
-    pub def notFound(): Response =
-        mk(404, "text/plain; charset=utf-8", "Not Found")
+    /// 204 No Content: no body.
+    pub def noContent(): Response =
+        mk(204, "text/plain; charset=utf-8", "")
 
-    /// 405 Method Not Allowed.
+    /// 404 Not Found, as {"error": "Not Found"}.
+    pub def notFound(): Response =
+        errorJson(404, "Not Found")
+
+    /// 405 Method Not Allowed, as {"error": "Method Not Allowed"}.
     pub def methodNotAllowed(): Response =
-        mk(405, "text/plain; charset=utf-8", "Method Not Allowed")
+        errorJson(405, "Method Not Allowed")
+
+    /// 405 with an `Allow` header listing the permitted methods,
+    /// e.g. "GET, PUT, DELETE".
+    pub def methodNotAllowedWith(allowed: List[Method]): Response =
+        withHeader("Allow", List.join(", ", List.map(Web.Method.toString, allowed)), methodNotAllowed())
 }

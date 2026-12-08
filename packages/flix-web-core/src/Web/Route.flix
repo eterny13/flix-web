@@ -59,10 +59,10 @@ pub mod Web.Route {
         match find(routes, req) {
             case Some((h, ps)) => h(Web.Request.withParams(ps, req))
             case None =>
-                if (anyPatternMatches(routes, req))
-                    Response.methodNotAllowed()
-                else
-                    Response.notFound()
+                match allowedMethods(routes, req, Nil) {
+                    case Nil => Response.notFound()
+                    case allowed => Response.methodNotAllowedWith(allowed)
+                }
         }
 
     /// Finds the first route matching both method and pattern.
@@ -81,15 +81,20 @@ pub mod Web.Route {
                 }
         }
 
-    /// Returns true if any route's pattern matches the request
-    /// path, whatever its method is. Used for the 405 decision.
-    def anyPatternMatches(routes: List[Route], req: Request): Bool =
+    /// Returns the methods of every route whose pattern matches the
+    /// request path, in route-table order without duplicates.
+    /// Empty means 404; otherwise 405 with this list as `Allow`.
+    def allowedMethods(routes: List[Route], req: Request, acc: List[Method]): List[Method] =
         match routes {
-            case Nil => false
+            case Nil => List.reverse(acc)
             case r :: rs =>
                 match matchPattern(pattern(r), Web.Request.path(req)) {
-                    case Some(_) => true
-                    case None => anyPatternMatches(rs, req)
+                    case Some(_) =>
+                        if (List.exists(m -> eq(m, method(r)), acc))
+                            allowedMethods(rs, req, acc)
+                        else
+                            allowedMethods(rs, req, method(r) :: acc)
+                    case None => allowedMethods(rs, req, acc)
                 }
         }
 
