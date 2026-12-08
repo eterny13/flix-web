@@ -33,7 +33,7 @@ for f in "$WORK/src/Main.flix" "$WORK/test/TestJdk.flix"; do
 done
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
-version = "0.3.0"
+version = "0.4.0"
 flix = "0.81.0"
 EOF
 
@@ -69,11 +69,12 @@ fi
 
 # method path expected-status body-substring [data]
 check() {
-    method="$1"; path="$2"; want="$3"; want_body="$4"; data="${5:-}"
+    method="$1"; path="$2"; want="$3"; want_body="$4"; data="${5:-}"; ct="${6:-}"
+    if [ -n "$ct" ]; then set -- -H "Content-Type: $ct"; else set --; fi
     if [ -n "$data" ]; then
-        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" -d "$data" "http://localhost:8080$path")"
+        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "$@" -d "$data" "http://localhost:8080$path")"
     else
-        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "http://localhost:8080$path")"
+        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "$@" "http://localhost:8080$path")"
     fi
     body="$(cat /tmp/flix-web-body.txt)"
     if [ "$got" != "$want" ]; then
@@ -116,15 +117,30 @@ esac
 check POST /echo 400 "Bad Request" "{invalid"
 
 echo "=== typed JSON ==="
-check POST /users-json 201 '{"age":30,"name":"alice"}' '{"name":"alice","age":30}'
-check POST /users-json 400 "{\"error\":\"missing key 'age'\"}" '{"name":"alice"}'
-check POST /users-json 400 "" '{bad' 
+check POST /users-json 201 '{"age":30,"name":"alice"}' '{"name":"alice","age":30}' application/json
+check POST /users-json 201 '{"age":30,"name":"alice"}' '{"name":"alice","age":30}' 'application/json; charset=utf-8'
+check POST /users-json 400 "{\"error\":\"missing key 'age'\"}" '{"name":"alice"}' application/json
+check POST /users-json 400 "error" '{bad' application/json
+
+echo "=== content type check (415) ==="
+check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}' text/plain
+# curl -d without -H sends application/x-www-form-urlencoded, which must be rejected too.
+check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}'
+
+echo "=== body size limit (413) ==="
+head -c 1100000 /dev/zero | tr '\0' 'a' > /tmp/flix-web-big.txt
+big_code="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X POST -H 'Content-Type: application/json' --data-binary @/tmp/flix-web-big.txt http://localhost:8080/echo)"
+if [ "$big_code" != "413" ] || ! grep -Fq 'payload too large' /tmp/flix-web-body.txt; then
+    echo "FAIL: POST /echo with 1.1MB body -> $big_code '$(cat /tmp/flix-web-body.txt)' (expected 413)" >&2
+    exit 1
+fi
+echo "OK: POST /echo with 1.1MB body -> 413 $(cat /tmp/flix-web-body.txt)"
 
 kill $SRV 2>/dev/null || true
 wait $SRV 2>/dev/null || true
 trap - EXIT
 
-for expected_log in "POST /users -> 201" "POST /echo -> 200" "GET / -> 200"; do
+for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "GET / -> 200"; do
     if grep -Fq "$expected_log" server.log; then
         echo "OK: server.log contains '$expected_log'"
     else

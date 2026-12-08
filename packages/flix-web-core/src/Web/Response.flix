@@ -51,10 +51,19 @@ pub mod Web.Response {
     pub def createdJsonOfValue(value: a): Response with ToJson[a] =
         mk(201, "application/json; charset=utf-8", Json.toCompactString(toJson(value)))
 
+    /// A JSON error response with the given status and a body of the
+    /// form {"error": message}.
+    pub def errorJson(status: Int32, message: String): Response =
+        mk(status, "application/json; charset=utf-8",
+            Json.toCompactString(Json.JObject(Map.singleton("error", Json.JString(message)))))
+
     /// 400 with a body of the form {"error": message}.
     pub def badRequestJson(message: String): Response =
-        mk(400, "application/json; charset=utf-8",
-            Json.toCompactString(Json.JObject(Map.singleton("error", Json.JString(message)))))
+        errorJson(400, message)
+
+    /// 415 Unsupported Media Type, as {"error": "..."}.
+    pub def unsupportedMediaType(): Response =
+        errorJson(415, "unsupported media type: expected application/json")
 
     /// 201 with a plain-text body.
     pub def created(body: String): Response =
