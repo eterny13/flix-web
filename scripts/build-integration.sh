@@ -9,7 +9,9 @@ set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FLIX_JAR="${FLIX_JAR:-/tmp/flix-web-ci/flix.jar}"
+PORT="${PORT:-8080}"
 WORK="/tmp/flix-web-integration"
+BASE="http://localhost:$PORT"
 
 if [ ! -f "$FLIX_JAR" ]; then
     mkdir -p "$(dirname "$FLIX_JAR")"
@@ -26,11 +28,14 @@ cp "$ROOT/packages/flix-web-core/test/TestRouter.flix" "$WORK/test/"
 cp "$ROOT/packages/flix-web-core/scripts/check-plain.sh" "$WORK/scripts/"
 cp "$ROOT/packages/flix-web-jdk/src/Main.flix" "$WORK/src/"
 cp "$ROOT/packages/flix-web-jdk/test/TestJdk.flix" "$WORK/test/"
+cp -R "$ROOT/packages/flix-web-jdk/static" "$WORK/static"
 # The jdk side reads the core through the core:: mount. In the integration
 # project the core lives in the same project, so strip the mount prefix.
 for f in "$WORK/src/Main.flix" "$WORK/test/TestJdk.flix"; do
     sed 's/core:://g' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 done
+# The demo binds 8080 by default; allow another port when 8080 is taken locally.
+sed "s/serve(8080/serve($PORT/" "$WORK/src/Main.flix" > "$WORK/src/Main.flix.port" && mv "$WORK/src/Main.flix.port" "$WORK/src/Main.flix"
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
 version = "0.5.0"
@@ -55,7 +60,7 @@ i=0
 while [ "$i" -lt 24 ]; do
     sleep 5
     i=$((i + 1))
-    if curl -s http://localhost:8080/health >/dev/null 2>&1; then
+    if curl -s $BASE/health >/dev/null 2>&1; then
         UP=1
         echo "Server up after $((i * 5))s"
         break
@@ -72,9 +77,9 @@ check() {
     method="$1"; path="$2"; want="$3"; want_body="$4"; data="${5:-}"; ct="${6:-}"
     if [ -n "$ct" ]; then set -- -H "Content-Type: $ct"; else set --; fi
     if [ -n "$data" ]; then
-        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "$@" -d "$data" "http://localhost:8080$path")"
+        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "$@" -d "$data" "$BASE$path")"
     else
-        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "$@" "http://localhost:8080$path")"
+        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "$@" "$BASE$path")"
     fi
     body="$(cat /tmp/flix-web-body.txt)"
     if [ "$got" != "$want" ]; then
@@ -102,7 +107,7 @@ check POST /users 201 "Created: alice" "alice"
 check POST /users 201 "Created: アリス" "アリス"
 
 echo "=== JSON echo + response headers ==="
-echo_code="$(curl -s -o /tmp/flix-web-json-body.txt -D /tmp/flix-web-json-headers.txt -w "%{http_code}" -X POST -H 'Content-Type: application/json' -d '{"name":"alice"}' http://localhost:8080/echo)"
+echo_code="$(curl -s -o /tmp/flix-web-json-body.txt -D /tmp/flix-web-json-headers.txt -w "%{http_code}" -X POST -H 'Content-Type: application/json' -d '{"name":"alice"}' $BASE/echo)"
 echo_body="$(cat /tmp/flix-web-json-body.txt)"
 echo_content_type="$(awk '/^[Cc]ontent-[Tt]ype:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-json-headers.txt)"
 if [ "$echo_code" != "200" ] || [ "$echo_body" != '{"name":"alice"}' ]; then
@@ -132,7 +137,7 @@ check DELETE /users/7 204 ""
 check DELETE /users/abc 400 "invalid path parameter"
 
 echo "=== response headers (Allow, middleware, 204) ==="
-hdr() { curl -s -D - -o /dev/null -X "$1" "http://localhost:8080$2"; }
+hdr() { curl -s -D - -o /dev/null -X "$1" "$BASE$2"; }
 want_hdr() {
     out="$(hdr "$1" "$2")"
     if printf '%s' "$out" | grep -qi "^$3: $4"; then
@@ -153,6 +158,39 @@ if hdr DELETE /users/7 | grep -qi '^content-type:'; then
 fi
 echo "OK: DELETE /users/7 (204) sends no Content-Type"
 
+echo "=== static files (GET /static/*) ==="
+check GET /static/index.html 200 "flix-web static demo"
+check GET /static/hello.txt 200 "Hello from static/hello.txt"
+check GET /static/docs/notes.txt 200 "Nested static file"
+check GET /static/missing.html 404 '{"error":"Not Found"}'
+check GET /static 404 '{"error":"Not Found"}'
+want_hdr GET /static/index.html Content-Type "text/html; charset=utf-8"
+want_hdr GET /static/style.css Content-Type "text/css; charset=utf-8"
+want_hdr GET /static/app.js Content-Type "text/javascript; charset=utf-8"
+want_hdr GET /static/hello.txt Content-Type "text/plain; charset=utf-8"
+want_hdr GET /static/img/pixel.png Content-Type "image/png"
+want_hdr GET /static/missing.html X-Content-Type-Options nosniff
+
+# Traversal attempts must never read files outside static/ (curl would
+# normally normalize "/../", so send the path as-is).
+for evil in "/static/../flix.toml" "/static/..%2fflix.toml" "/static/%2e%2e/flix.toml" "/static/%2e%2e%2fflix.toml" "/static/docs/../../flix.toml"; do
+    code="$(curl --path-as-is -s -o /tmp/flix-web-body.txt -w "%{http_code}" "$BASE$evil")"
+    if [ "$code" != "404" ]; then
+        echo "FAIL: traversal $evil -> $code '$(cat /tmp/flix-web-body.txt)' (expected 404)" >&2
+        exit 1
+    fi
+    echo "OK: traversal $evil -> 404"
+done
+
+# Binary files are served byte-for-byte, not through a UTF-8 round trip.
+curl -s -o /tmp/flix-web-pixel.png "$BASE/static/img/pixel.png"
+if cmp -s /tmp/flix-web-pixel.png "$WORK/static/img/pixel.png"; then
+    echo "OK: GET /static/img/pixel.png bytes match static/img/pixel.png"
+else
+    echo "FAIL: GET /static/img/pixel.png bytes differ from static/img/pixel.png" >&2
+    exit 1
+fi
+
 echo "=== content type check (415) ==="
 check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}' text/plain
 # curl -d without -H sends application/x-www-form-urlencoded, which must be rejected too.
@@ -160,7 +198,7 @@ check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}'
 
 echo "=== body size limit (413) ==="
 head -c 1100000 /dev/zero | tr '\0' 'a' > /tmp/flix-web-big.txt
-big_code="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X POST -H 'Content-Type: application/json' --data-binary @/tmp/flix-web-big.txt http://localhost:8080/echo)"
+big_code="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X POST -H 'Content-Type: application/json' --data-binary @/tmp/flix-web-big.txt $BASE/echo)"
 if [ "$big_code" != "413" ] || ! grep -Fq 'payload too large' /tmp/flix-web-body.txt; then
     echo "FAIL: POST /echo with 1.1MB body -> $big_code '$(cat /tmp/flix-web-body.txt)' (expected 413)" >&2
     exit 1
@@ -171,7 +209,7 @@ kill $SRV 2>/dev/null || true
 wait $SRV 2>/dev/null || true
 trap - EXIT
 
-for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "DELETE /users/7 -> 204" "PUT /users/7 -> 200" "GET / -> 200"; do
+for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "DELETE /users/7 -> 204" "PUT /users/7 -> 200" "GET / -> 200" "GET /static/index.html -> 200" "GET /static/missing.html -> 404"; do
     if grep -Fq "$expected_log" server.log; then
         echo "OK: server.log contains '$expected_log'"
     else

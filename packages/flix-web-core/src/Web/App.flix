@@ -13,8 +13,15 @@ pub mod Web.App {
 
     /// The demo route table. Every response carries
     /// `X-Content-Type-Options: nosniff` (a middleware applied to all routes).
+    /// No static files are loaded, so GET /static/* answers 404.
     pub def app(): List[Route] =
-        wrapRoutes(withResponseHeader("X-Content-Type-Options", "nosniff"), routes())
+        appWith(Web.StaticFile.empty())
+
+    /// Like `app`, but serves GET /static/* from the given file table.
+    /// The table is built by the adapter (which may read the disk);
+    /// the handlers themselves stay pure.
+    pub def appWith(files: Web.StaticFile.StaticFiles): List[Route] =
+        wrapRoutes(withResponseHeader("X-Content-Type-Options", "nosniff"), routesWith(files))
 
     /// Runs `h` only for JSON requests (415 otherwise).
     def jsonOnly(h: Handler): Handler =
@@ -47,7 +54,12 @@ pub mod Web.App {
         }
 
     /// The routes before middleware is applied.
-    def routes(): List[Route] =
+    pub def routes(): List[Route] =
+        routesWith(Web.StaticFile.empty())
+
+    /// The routes before middleware is applied, with GET /static/*
+    /// served from `files`.
+    pub def routesWith(files: Web.StaticFile.StaticFiles): List[Route] =
         get("/", _ -> Response.ok("Hello, Flix!")) ::
         get("/health", _ -> Response.jsonOf(JObject(Map.singleton("status", JString("ok"))))) ::
         post("/echo", req ->
@@ -73,6 +85,7 @@ pub mod Web.App {
                 case Ok(u) => Response.createdJsonOfValue(u)
                 case Err(res) => res
             }) ::
+        get("/static/*", Web.StaticFile.fileHandler(files)) ::
         Nil
 
     /// Handles one request through the demo route table.

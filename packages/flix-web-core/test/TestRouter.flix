@@ -1,9 +1,11 @@
 use Assert.{assertEq, assertTrue}
-use Web.App.{app, handle}
+use Web.App.{app, appWith, handle}
 use Web.Method.{Get, Post}
 use Web.Request.{Request, mk, parseQuery, percentDecode, withHeaders, withParams, headers, header, method, path, queryParams, params}
 use Web.Response.{Response, status, contentType, body}
+use Web.Response.{bodyBytes}
 use Web.Route.{get, matchPattern, router, segments}
+use Web.StaticFile.{StaticFiles, empty, file, lookup, safeRelativePath, extension}
 use Util.Json.{JObject, JString, parse, toCompactString}
 
 def req(method: Web.Method.Method, path: String): Request =
@@ -476,3 +478,182 @@ def testMiddlewareRequireJson(): Unit \ Assert =
 def testMiddlewareWrapRoutes(): Unit \ Assert =
     let routes = Web.Middleware.wrapRoutes(appendBody("!"), get("/x", okHandler) :: Nil);
     assertEq(expected = "h!", body(router(routes, req(Get, "/x"))))
+
+// ---- Static files: wildcard routes, safe paths, content types, serving
+
+def textFile(ct: String, s: String): Web.StaticFile.StaticFile =
+    file(ct, Vector.toList(String.toBytes(s)))
+
+def textBytes(s: String): List[Int8] =
+    Vector.toList(String.toBytes(s))
+
+def demoFiles(): StaticFiles =
+    Map.insert("secret.txt", textFile("text/plain; charset=utf-8", "secret"),
+        Map.insert("docs/notes.txt", textFile("text/plain; charset=utf-8", "nested"),
+            Map.insert("index.html", textFile("text/html; charset=utf-8", "<h1>hi</h1>"), empty())))
+
+@Test
+def testWildcardCapturesRemainingSegments(): Unit \ Assert =
+    match matchPattern("/static/*", "/static/css/style.css") {
+        case Some(ps) => assertEq(expected = Some("css/style.css"), Map.get("*", ps))
+        case None => assertTrue(false)
+    }
+
+@Test
+def testWildcardCapturesEmptyRemainder(): Unit \ Assert =
+    match matchPattern("/static/*", "/static") {
+        case Some(ps) => assertEq(expected = Some(""), Map.get("*", ps))
+        case None => assertTrue(false)
+    };
+    match matchPattern("/static/*", "/static/") {
+        case Some(ps) => assertEq(expected = Some(""), Map.get("*", ps))
+        case None => assertTrue(false)
+    }
+
+@Test
+def testWildcardRequiresThePrefix(): Unit \ Assert =
+    match matchPattern("/static/*", "/images/logo.png") {
+        case Some(_) => assertTrue(false)
+        case None => assertTrue(true)
+    }
+
+@Test
+def testWildcardIsOnlySpecialAtTheEnd(): Unit \ Assert =
+    // A non-trailing "*" is an ordinary literal segment.
+    match matchPattern("/*/x", "/a/x") {
+        case Some(_) => assertTrue(false)
+        case None => assertTrue(true)
+    }
+
+@Test
+def testRequestWildcard(): Unit \ Assert =
+    assertEq(expected = Some("a/b.txt"), Web.Request.wildcard(withParams(Map.singleton("*", "a/b.txt"), req(Get, "/static/a/b.txt"))));
+    assertEq(expected = None, Web.Request.wildcard(req(Get, "/static/a")))
+
+@Test
+def testRouterWildcardHandler(): Unit \ Assert =
+    let routes = get("/files/*", r -> Web.Response.ok(Option.getWithDefault("none", Web.Request.wildcard(r)))) :: Nil;
+    assertEq(expected = "a/b.txt", body(router(routes, req(Get, "/files/a/b.txt"))));
+    assertEq(expected = "", body(router(routes, req(Get, "/files"))))
+
+@Test
+def testRouterWildcardMethodMismatchIs405(): Unit \ Assert =
+    let routes = get("/files/*", _ -> Web.Response.ok("x")) :: Nil;
+    let res = router(routes, req(Post, "/files/a"));
+    assertEq(expected = 405, status(res));
+    assertEq(expected = Some("GET"), Web.Response.header("Allow", res))
+
+@Test
+def testStaticRouteServesHtml(): Unit \ Assert =
+    let res = router(appWith(demoFiles()), req(Get, "/static/index.html"));
+    assertEq(expected = 200, status(res));
+    assertEq(expected = "text/html; charset=utf-8", contentType(res));
+    assertEq(expected = Some(textBytes("<h1>hi</h1>")), bodyBytes(res));
+    assertEq(expected = "", body(res))
+
+@Test
+def testStaticRouteServesNestedFile(): Unit \ Assert =
+    let res = router(appWith(demoFiles()), req(Get, "/static/docs/notes.txt"));
+    assertEq(expected = 200, status(res));
+    assertEq(expected = "text/plain; charset=utf-8", contentType(res));
+    assertEq(expected = Some(textBytes("nested")), bodyBytes(res))
+
+@Test
+def testStaticRouteMissingIs404(): Unit \ Assert =
+    let res = router(appWith(demoFiles()), req(Get, "/static/nope.txt"));
+    assertEq(expected = 404, status(res));
+    assertEq(expected = "{\"error\":\"Not Found\"}", body(res))
+
+@Test
+def testStaticRouteRootIs404(): Unit \ Assert =
+    assertEq(expected = 404, status(router(appWith(demoFiles()), req(Get, "/static"))));
+    assertEq(expected = 404, status(router(appWith(demoFiles()), req(Get, "/static/"))))
+
+@Test
+def testStaticRouteRejectsTraversal(): Unit \ Assert =
+    assertEq(expected = 404, status(router(appWith(demoFiles()), req(Get, "/static/../secret.txt"))));
+    assertEq(expected = 404, status(router(appWith(demoFiles()), req(Get, "/static/%2e%2e/secret.txt"))));
+    assertEq(expected = 404, status(router(appWith(demoFiles()), req(Get, "/static/docs/../../secret.txt"))))
+
+@Test
+def testAppWithEmptyFilesIs404(): Unit \ Assert =
+    assertEq(expected = 404, status(router(appWith(empty()), req(Get, "/static/index.html"))));
+    assertEq(expected = 404, status(handle(req(Get, "/static/index.html"))))
+
+@Test
+def testSafeRelativePathAcceptsNormalPaths(): Unit \ Assert =
+    assertEq(expected = Some("index.html"), safeRelativePath("index.html"));
+    assertEq(expected = Some("img/logo.png"), safeRelativePath("img/logo.png"));
+    assertEq(expected = Some("a/b"), safeRelativePath("a//b"));
+    assertEq(expected = Some("a/b"), safeRelativePath("./a/b"));
+    assertEq(expected = Some("日本語.txt"), safeRelativePath("日本語.txt"));
+    assertEq(expected = Some("a b.txt"), safeRelativePath("a%20b.txt"))
+
+@Test
+def testSafeRelativePathRejectsTraversal(): Unit \ Assert =
+    assertEq(expected = None, safeRelativePath(".."));
+    assertEq(expected = None, safeRelativePath("../secret"));
+    assertEq(expected = None, safeRelativePath("a/../../secret"));
+    assertEq(expected = None, safeRelativePath("%2e%2e/secret"));
+    assertEq(expected = None, safeRelativePath("..%2fsecret"));
+    assertEq(expected = None, safeRelativePath("a/..%2f..%2fsecret"))
+
+@Test
+def testSafeRelativePathRejectsAbsoluteAndOddPaths(): Unit \ Assert =
+    assertEq(expected = None, safeRelativePath(""));
+    assertEq(expected = None, safeRelativePath("."));
+    assertEq(expected = None, safeRelativePath("/etc/passwd"));
+    assertEq(expected = None, safeRelativePath("%2fetc/passwd"));
+    assertEq(expected = None, safeRelativePath("C:/windows/win.ini"));
+    assertEq(expected = None, safeRelativePath("a/C:/x"));
+    assertEq(expected = None, safeRelativePath("a\\b"));
+    assertEq(expected = None, safeRelativePath("a\u0000b"))
+
+@Test
+def testStaticLookupIsExactAndCannotEscape(): Unit \ Assert =
+    match lookup("secret.txt", demoFiles()) {
+        case Some(f) => assertEq(expected = textBytes("secret"), Web.StaticFile.fileBody(f))
+        case None => assertTrue(false)
+    };
+    assertTrue(Option.isEmpty(lookup("../secret.txt", demoFiles())));
+    assertTrue(Option.isEmpty(lookup("/secret.txt", demoFiles())));
+    assertTrue(Option.isEmpty(lookup("missing.txt", demoFiles())))
+
+@Test
+def testStaticExtension(): Unit \ Assert =
+    assertEq(expected = "html", extension("index.html"));
+    assertEq(expected = "gz", extension("img/a.tar.gz"));
+    assertEq(expected = "png", extension("IMG/Logo.PNG"));
+    assertEq(expected = "", extension("Makefile"));
+    assertEq(expected = "", extension(""))
+
+@Test
+def testStaticContentTypeTable(): Unit \ Assert =
+    assertEq(expected = "text/html; charset=utf-8", Web.StaticFile.contentType("index.html"));
+    assertEq(expected = "text/css; charset=utf-8", Web.StaticFile.contentType("css/style.CSS"));
+    assertEq(expected = "text/javascript; charset=utf-8", Web.StaticFile.contentType("app.js"));
+    assertEq(expected = "application/json; charset=utf-8", Web.StaticFile.contentType("data.json"));
+    assertEq(expected = "text/plain; charset=utf-8", Web.StaticFile.contentType("a/b/notes.txt"));
+    assertEq(expected = "image/svg+xml", Web.StaticFile.contentType("logo.svg"));
+    assertEq(expected = "image/png", Web.StaticFile.contentType("img/pixel.png"));
+    assertEq(expected = "image/jpeg", Web.StaticFile.contentType("photo.JPEG"));
+    assertEq(expected = "font/woff2", Web.StaticFile.contentType("f.woff2"));
+    assertEq(expected = "application/octet-stream", Web.StaticFile.contentType("archive.tar.gz"));
+    assertEq(expected = "application/octet-stream", Web.StaticFile.contentType("noext"));
+    assertEq(expected = "application/octet-stream", Web.StaticFile.contentType(""))
+
+@Test
+def testStaticResponseMissingIs404(): Unit \ Assert =
+    let res = Web.StaticFile.response("secret.txt", demoFiles());
+    assertEq(expected = 200, status(res));
+    assertEq(expected = Some(textBytes("secret")), bodyBytes(Web.StaticFile.response("secret.txt", demoFiles())));
+    assertEq(expected = 404, status(Web.StaticFile.response("../secret.txt", demoFiles())))
+
+@Test
+def testBinaryResponseKeepsBytesAndHeaders(): Unit \ Assert =
+    let res = Web.Response.withHeader("X-Test", "1", Web.Response.binary("image/png", 1i8 :: 2i8 :: 3i8 :: 4i8 :: Nil));
+    assertEq(expected = 200, status(res));
+    assertEq(expected = "image/png", contentType(res));
+    assertEq(expected = "", body(res));
+    assertEq(expected = Some(1i8 :: 2i8 :: 3i8 :: 4i8 :: Nil), bodyBytes(res));
+    assertEq(expected = Some("1"), Web.Response.header("X-Test", res))

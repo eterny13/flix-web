@@ -108,6 +108,15 @@ pub mod Web.Request {
     pub def param(name: String, r: Request): Option[String] =
         Map.get(name, params(r))
 
+    /// The name of the parameter filled in by a trailing "*" wildcard
+    /// route such as "/static/*".
+    pub def wildcardName(): String = "*"
+
+    /// Returns the remainder captured by a trailing "*" wildcard route,
+    /// or None if the route had no wildcard.
+    pub def wildcard(r: Request): Option[String] =
+        param(wildcardName(), r)
+
     /// Returns the path parameter `name` as an Int32, or None if it is
     /// absent or not an integer.
     pub def paramInt32(name: String, r: Request): Option[Int32] =
