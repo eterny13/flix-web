@@ -21,7 +21,7 @@ This package is built as `plain` (the dependency declaration in `flix-web-jdk` s
 
 ```toml
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.5.0", mount = "core", security = "plain" }
+"github:eterny13/flix-web-core" = { version = "0.6.0", mount = "core", security = "plain" }
 ```
 
 ```flix

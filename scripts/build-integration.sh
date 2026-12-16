@@ -38,7 +38,7 @@ done
 sed "s/serve(8080/serve($PORT/" "$WORK/src/Main.flix" > "$WORK/src/Main.flix.port" && mv "$WORK/src/Main.flix.port" "$WORK/src/Main.flix"
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
-version = "0.5.0"
+version = "0.6.0"
 flix = "0.81.0"
 EOF
 

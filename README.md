@@ -47,13 +47,13 @@ GitHub Actions (`.github/workflows/ci.yml`) has 3 jobs.
 
 - `core` — the core's `check` / `test` / `check-plain` / `build-pkg`. Saves `package.fpkg` as an artifact.
 - `integration` — assembles core + adapter with `scripts/build-integration.sh` and runs `check` / `test` / server startup + curl checks, including JSON echo, malformed JSON, static files (content types, 404, traversal, byte-exact PNG). This is a real behavior check that passes even before core is published.
-- `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.5.0 from GitHub.
+- `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.6.0 from GitHub.
 
 ## Publishing
 
 Flix dependencies only support packages published on GitHub; there are no local-path dependencies. The standalone `flix-web-core` and `flix-web-jdk` repositories were created and their v0.2.0 packages published on 2026-12-03.
 
-Core v0.5.0 and JDK v0.4.0 are released. Static-file serving (`Web.StaticFile`, trailing `*` routes, `Response.bodyBytes`, `appWith`) is on `main` but not released yet; because the adapter uses those new core functions, its standalone `flix check`/`test` resolve the released core v0.5.0 and fail until core is republished. Use the `integration` job/script until then. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
+Core v0.5.0 and JDK v0.4.0 are released. The next core release is v0.6.0 (static-file serving: `Web.StaticFile`, trailing `*` routes, `Response.bodyBytes`, `appWith`), with the JDK following as v0.5.0. Because the adapter uses those new core functions, its standalone `flix check`/`test` resolve the released core v0.5.0 and fail until core v0.6.0 is published; use the `integration` job/script until then. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
 
 ## Demo
 
