@@ -388,7 +388,7 @@ def testMethodNotAllowedIsJsonWithAllow(): Unit \ Assert =
 def testAllowListsEveryMethodForPattern(): Unit \ Assert =
     let res = handle(req(Post, "/users/42"));
     assertEq(expected = 405, status(res));
-    assertEq(expected = Some("GET, PUT, DELETE"), Web.Response.header("Allow", res))
+    assertEq(expected = Some("GET, HEAD, PUT, DELETE"), Web.Response.header("Allow", res))
 
 @Test
 def testParamInt32(): Unit \ Assert =
@@ -541,7 +541,7 @@ def testRouterWildcardMethodMismatchIs405(): Unit \ Assert =
     let routes = get("/files/*", _ -> Web.Response.ok("x")) :: Nil;
     let res = router(routes, req(Post, "/files/a"));
     assertEq(expected = 405, status(res));
-    assertEq(expected = Some("GET"), Web.Response.header("Allow", res))
+    assertEq(expected = Some("GET, HEAD"), Web.Response.header("Allow", res))
 
 @Test
 def testStaticRouteServesHtml(): Unit \ Assert =
@@ -657,3 +657,327 @@ def testBinaryResponseKeepsBytesAndHeaders(): Unit \ Assert =
     assertEq(expected = "", body(res));
     assertEq(expected = Some(1i8 :: 2i8 :: 3i8 :: 4i8 :: Nil), bodyBytes(res));
     assertEq(expected = Some("1"), Web.Response.header("X-Test", res))
+
+// ---- Step 9: cookies, forms, redirects, HEAD, CORS, conditional/range static
+
+@Test
+def testCookieParseRequestHeader(): Unit \ Assert =
+    let m = Web.Cookie.parse("session=abc; theme=dark; quoted=\"hi there\"; empty=; noeq; =x; session=ignored");
+    assertEq(expected = Some("abc"), Map.get("session", m));
+    assertEq(expected = Some("dark"), Map.get("theme", m));
+    assertEq(expected = Some("hi there"), Map.get("quoted", m));
+    assertEq(expected = Some(""), Map.get("empty", m));
+    assertEq(expected = None, Map.get("noeq", m));
+    assertEq(expected = None, Map.get("", m))
+
+@Test
+def testCookieSerializeDefaults(): Unit \ Assert =
+    let opts = Web.Cookie.defaultOptions();
+    assertEq(expected = Some("session=abc; Path=/; SameSite=Lax; HttpOnly"),
+        Web.Cookie.serialize("session", "abc", opts));
+    assertEq(expected = Some("empty=; Path=/; SameSite=Lax; HttpOnly"),
+        Web.Cookie.serialize("empty", "", opts));
+    assertEq(expected = "None", Web.Cookie.sameSiteToString(Web.Cookie.SameSite.NoRestriction))
+
+@Test
+def testCookieSerializeCustomOptions(): Unit \ Assert =
+    let opts = Web.Cookie.withSameSite(Web.Cookie.SameSite.Strict,
+        Web.Cookie.withMaxAge(3600,
+            Web.Cookie.withDomain("example.com",
+                Web.Cookie.withPath("/app",
+                    Web.Cookie.withSecure(true, Web.Cookie.defaultOptions())))));
+    assertEq(expected = Some("session=abc; Path=/app; Domain=example.com; Max-Age=3600; SameSite=Strict; Secure; HttpOnly"),
+        Web.Cookie.serialize("session", "abc", opts));
+    let bare = Web.Cookie.withoutSameSite(
+        Web.Cookie.withHttpOnly(false,
+            Web.Cookie.withoutPath(Web.Cookie.defaultOptions())));
+    assertEq(expected = Some("session=abc"), Web.Cookie.serialize("session", "abc", bare))
+
+@Test
+def testCookieSerializeRejectsUnsafeValues(): Unit \ Assert =
+    let opts = Web.Cookie.defaultOptions();
+    assertEq(expected = None, Web.Cookie.serialize("bad name", "v", opts));
+    assertEq(expected = None, Web.Cookie.serialize("bad;name", "v", opts));
+    assertEq(expected = None, Web.Cookie.serialize("", "v", opts));
+    assertEq(expected = None, Web.Cookie.serialize("session", "a b", opts));
+    assertEq(expected = None, Web.Cookie.serialize("session", "a;b", opts));
+    assertEq(expected = None, Web.Cookie.serialize("session", "a\r\nb", opts));
+    assertEq(expected = None, Web.Cookie.serialize("session", "v", Web.Cookie.withPath("a;b", opts)));
+    assertEq(expected = None, Web.Cookie.serialize("session", "v", Web.Cookie.withDomain("a\rb", opts)))
+
+@Test
+def testRequestCookies(): Unit \ Assert =
+    let r = withHeaders(Map.singleton("Cookie", "session=abc; theme=dark; session=second" :: Nil), req(Get, "/"));
+    assertEq(expected = Some("abc"), Web.Request.cookie("session", r));
+    assertEq(expected = Some("dark"), Web.Request.cookie("theme", r));
+    assertEq(expected = None, Web.Request.cookie("missing", r));
+    let lower = withHeaders(Map.singleton("cookie", "token=t1" :: Nil), req(Get, "/"));
+    assertEq(expected = Some("t1"), Web.Request.cookie("token", lower));
+    assertTrue(Map.isEmpty(Web.Request.cookies(req(Get, "/"))))
+
+@Test
+def testResponseWithCookie(): Unit \ Assert =
+    let res = Web.Response.withCookie("session", "abc", Web.Response.ok("x"));
+    assertEq(expected = Some("session=abc; Path=/; SameSite=Lax; HttpOnly"),
+        Web.Response.header("Set-Cookie", res));
+    let two = Web.Response.withCookie("a", "1",
+        Web.Response.withCookie("b", "2", Web.Response.ok("x")));
+    assertEq(expected = Some(
+        "b=2; Path=/; SameSite=Lax; HttpOnly" :: "a=1; Path=/; SameSite=Lax; HttpOnly" :: Nil),
+        Map.get("Set-Cookie", Web.Response.headers(two)));
+    let bad = Web.Response.withCookie("bad name", "v", Web.Response.ok("x"));
+    assertTrue(Map.isEmpty(Web.Response.headers(bad)))
+
+@Test
+def testFormParsing(): Unit \ Assert =
+    let m = Web.Request.parseForm("name=alice+smith&role=admin&ja=%E6%97%A5%E6%9C%AC%E8%AA%9E&empty=&flag");
+    assertEq(expected = Some("alice smith"), Map.get("name", m));
+    assertEq(expected = Some("admin"), Map.get("role", m));
+    assertEq(expected = Some("日本語"), Map.get("ja", m));
+    assertEq(expected = Some(""), Map.get("empty", m));
+    assertEq(expected = Some(""), Map.get("flag", m));
+    assertTrue(Map.isEmpty(Web.Request.parseForm("")));
+    let formReq = withHeaders(
+        Map.singleton("Content-Type", "application/x-www-form-urlencoded; charset=utf-8" :: Nil),
+        mk(Post, "/form", Map.empty(), "name=alice+smith&role=admin"));
+    assertTrue(Web.Request.isForm(formReq));
+    assertEq(expected = Some("alice smith"), Map.get("name", Web.Request.formParams(formReq)));
+    match Web.Request.formDecodeStrict(formReq) {
+        case Ok(ps) => assertEq(expected = Some("admin"), Map.get("role", ps))
+        case Err(_) => assertTrue(false)
+    };
+    let notForm = withHeaders(Map.singleton("Content-Type", "application/json" :: Nil), formReq);
+    assertTrue(not Web.Request.isForm(notForm));
+    match Web.Request.formDecodeStrict(notForm) {
+        case Ok(_) => assertTrue(false)
+        case Err(res) =>
+            assertEq(expected = 415, status(res));
+            assertEq(expected = "{\"error\":\"unsupported media type: expected application/x-www-form-urlencoded\"}", body(res))
+    }
+
+@Test
+def testDemoFormRoute(): Unit \ Assert =
+    let r = withHeaders(
+        Map.singleton("Content-Type", "application/x-www-form-urlencoded" :: Nil),
+        mk(Post, "/form", Map.empty(), "name=alice+smith&role=admin"));
+    let res = handle(r);
+    assertEq(expected = 200, status(res));
+    assertEq(expected = "{\"name\":\"alice smith\",\"role\":\"admin\"}", body(res));
+    let wrong = withHeaders(Map.singleton("Content-Type", "text/plain" :: Nil), mk(Post, "/form", Map.empty(), "name=x"));
+    assertEq(expected = 415, status(handle(wrong)))
+
+@Test
+def testRedirectAndStatusHelpers(): Unit \ Assert =
+    let r1 = Web.Response.movedPermanently("/a");
+    assertEq(expected = 301, status(r1));
+    assertEq(expected = Some("/a"), Web.Response.header("Location", r1));
+    assertEq(expected = "", body(r1));
+    assertEq(expected = 302, status(Web.Response.found("/b")));
+    assertEq(expected = 303, status(Web.Response.seeOther("/c")));
+    assertEq(expected = 307, status(Web.Response.temporaryRedirect("/d")));
+    assertEq(expected = 308, status(Web.Response.permanentRedirect("/e")));
+    assertEq(expected = 401, status(Web.Response.unauthorized()));
+    assertEq(expected = "{\"error\":\"Unauthorized\"}", body(Web.Response.unauthorized()));
+    assertEq(expected = 403, status(Web.Response.forbidden()));
+    assertEq(expected = 500, status(Web.Response.internalServerError()));
+    let nm = Web.Response.notModified();
+    assertEq(expected = 304, status(nm));
+    assertEq(expected = "", body(nm))
+
+@Test
+def testDemoRedirectAndCookieRoutes(): Unit \ Assert =
+    let red = handle(req(Get, "/redirect"));
+    assertEq(expected = 302, status(red));
+    assertEq(expected = Some("/"), Web.Response.header("Location", red));
+    let sc = handle(req(Get, "/set-cookie"));
+    assertEq(expected = 200, status(sc));
+    assertEq(expected = Some("session=demo; Path=/; SameSite=Lax; HttpOnly"),
+        Web.Response.header("Set-Cookie", sc));
+    let withCookie = withHeaders(Map.singleton("Cookie", "session=abc" :: Nil), req(Get, "/cookie"));
+    assertEq(expected = "Cookie: abc", body(handle(withCookie)));
+    assertEq(expected = "Cookie: (none)", body(handle(req(Get, "/cookie"))))
+
+@Test
+def testHeadFallsBackToGetRoute(): Unit \ Assert =
+    let res = router(app(), mk(Web.Method.Head, "/", Map.empty(), ""));
+    assertEq(expected = 200, status(res));
+    assertEq(expected = "Hello, Flix!", body(res))
+
+@Test
+def testExplicitHeadRouteWins(): Unit \ Assert =
+    let routes =
+        get("/x", _ -> Web.Response.ok("from-get")) ::
+        Web.Route.head("/x", _ -> Web.Response.ok("from-head")) ::
+        Nil;
+    let res = router(routes, mk(Web.Method.Head, "/x", Map.empty(), ""));
+    assertEq(expected = "from-head", body(res));
+    let mismatch = router(routes, mk(Post, "/x", Map.empty(), ""));
+    assertEq(expected = 405, status(mismatch));
+    assertEq(expected = Some("GET, HEAD"), Web.Response.header("Allow", mismatch))
+
+@Test
+def testCorsSimpleRequestAndPreflight(): Unit \ Assert =
+    let mw = Web.Cors.middleware(Web.Cors.defaultConfig());
+    let h = _ -> Web.Response.ok("ok");
+    let simple = mw(h)(withHeaders(Map.singleton("Origin", "https://example.com" :: Nil), req(Get, "/")));
+    assertEq(expected = 200, status(simple));
+    assertEq(expected = Some("*"), Web.Response.header("Access-Control-Allow-Origin", simple));
+    assertEq(expected = Some("Origin"), Web.Response.header("Vary", simple));
+    let noOrigin = mw(h)(req(Get, "/"));
+    assertEq(expected = None, Web.Response.header("Access-Control-Allow-Origin", noOrigin));
+    let pre = mw(h)(preflightReq("/", "https://example.com", "POST", Some("content-type, authorization")));
+    assertEq(expected = 204, status(pre));
+    assertEq(expected = Some("*"), Web.Response.header("Access-Control-Allow-Origin", pre));
+    assertEq(expected = Some("GET, POST, PUT, DELETE, PATCH, HEAD"),
+        Web.Response.header("Access-Control-Allow-Methods", pre));
+    assertEq(expected = Some("Content-Type, Authorization"),
+        Web.Response.header("Access-Control-Allow-Headers", pre));
+    assertEq(expected = Some("86400"), Web.Response.header("Access-Control-Max-Age", pre));
+    assertEq(expected = Some("Origin, Access-Control-Request-Method, Access-Control-Request-Headers"),
+        Web.Response.header("Vary", pre))
+
+def preflightReq(path: String, origin: String, requestedMethod: String, requestedHeaders: Option[String]): Request =
+    let h0 = Map.insert("Origin", origin :: Nil,
+        Map.insert("Access-Control-Request-Method", requestedMethod :: Nil, Map.empty()));
+    let h1 = match requestedHeaders {
+        case Some(raw) => Map.insert("Access-Control-Request-Headers", raw :: Nil, h0)
+        case None => h0
+    };
+    withHeaders(h1, req(Web.Method.Options, path))
+
+@Test
+def testCorsRejectsDisallowedOriginMethodHeader(): Unit \ Assert =
+    let cfg = Web.Cors.withAllowOrigins("https://allowed.example" :: Nil, Web.Cors.defaultConfig());
+    let mw = Web.Cors.middleware(cfg);
+    let h = _ -> Web.Response.ok("ok");
+    let evilPre = mw(h)(preflightReq("/", "https://evil.example", "GET", None));
+    assertEq(expected = 403, status(evilPre));
+    let evilSimple = mw(h)(withHeaders(Map.singleton("Origin", "https://evil.example" :: Nil), req(Get, "/")));
+    assertEq(expected = 200, status(evilSimple));
+    assertEq(expected = None, Web.Response.header("Access-Control-Allow-Origin", evilSimple));
+    let badMethod = mw(h)(preflightReq("/", "https://allowed.example", "TRACE", None));
+    assertEq(expected = 403, status(badMethod));
+    let badHeader = mw(h)(preflightReq("/", "https://allowed.example", "POST", Some("x-custom")));
+    assertEq(expected = 403, status(badHeader));
+    let ok = mw(h)(preflightReq("/", "https://allowed.example", "POST", Some("content-type")));
+    assertEq(expected = 204, status(ok));
+    assertEq(expected = Some("https://allowed.example"), Web.Response.header("Access-Control-Allow-Origin", ok))
+
+@Test
+def testCorsCredentialsAndExposeHeaders(): Unit \ Assert =
+    let cfg = Web.Cors.withExposeHeaders("X-Total" :: Nil,
+        Web.Cors.withAllowCredentials(true,
+            Web.Cors.withAllowOrigins("https://app.example" :: Nil, Web.Cors.defaultConfig())));
+    let res = Web.Cors.middleware(cfg)(_ -> Web.Response.ok("ok"))(
+        withHeaders(Map.singleton("Origin", "https://app.example" :: Nil), req(Get, "/")));
+    assertEq(expected = Some("https://app.example"), Web.Response.header("Access-Control-Allow-Origin", res));
+    assertEq(expected = Some("true"), Web.Response.header("Access-Control-Allow-Credentials", res));
+    assertEq(expected = Some("X-Total"), Web.Response.header("Access-Control-Expose-Headers", res));
+    let noAgeCfg = Web.Cors.withoutMaxAge(Web.Cors.defaultConfig());
+    let pre = Web.Cors.middleware(noAgeCfg)(_ -> Web.Response.ok("ok"))(
+        preflightReq("/", "https://example.com", "GET", None));
+    assertEq(expected = None, Web.Response.header("Access-Control-Max-Age", pre))
+
+@Test
+def testCorsApplyGeneratesPerPatternOptionsRoutes(): Unit \ Assert =
+    let routes = Web.Cors.apply(Web.Cors.defaultConfig(),
+        get("/api/items", _ -> Web.Response.ok("items")) ::
+        Web.Route.post("/api/items", _ -> Web.Response.created("made")) ::
+        Nil);
+    let plain = router(routes, req(Get, "/api/items"));
+    assertEq(expected = 200, status(plain));
+    assertEq(expected = None, Web.Response.header("Access-Control-Allow-Origin", plain));
+    let corsGet = router(routes, withHeaders(Map.singleton("Origin", "https://example.com" :: Nil), req(Get, "/api/items")));
+    assertEq(expected = Some("*"), Web.Response.header("Access-Control-Allow-Origin", corsGet));
+    let pre = router(routes, preflightReq("/api/items", "https://example.com", "POST", None));
+    assertEq(expected = 204, status(pre));
+    assertEq(expected = Some("*"), Web.Response.header("Access-Control-Allow-Origin", pre));
+    let plainOptions = router(routes, req(Web.Method.Options, "/api/items"));
+    assertEq(expected = 204, status(plainOptions));
+    assertEq(expected = Some("GET, POST, PUT, DELETE, PATCH, HEAD"),
+        Web.Response.header("Allow", plainOptions));
+    let missing = router(routes, preflightReq("/nope", "https://example.com", "GET", None));
+    assertEq(expected = 404, status(missing))
+
+@Test
+def testStaticEtagDeterministic(): Unit \ Assert =
+    let a = textFile("text/plain; charset=utf-8", "hello");
+    let b = textFile("text/plain; charset=utf-8", "hello");
+    let c = textFile("text/plain; charset=utf-8", "world");
+    let ta = Web.StaticFile.etag(a);
+    assertEq(expected = ta, Web.StaticFile.etag(b));
+    assertTrue(not (ta == Web.StaticFile.etag(c)));
+    assertTrue(String.startsWith(prefix = "\"", ta));
+    assertTrue(String.endsWith(suffix = "\"", ta))
+
+@Test
+def testStaticConditionalGet(): Unit \ Assert =
+    let files = demoFiles();
+    let tag = Web.StaticFile.etag(textFile("text/plain; charset=utf-8", "secret"));
+    let reqTag = withHeaders(Map.singleton("If-None-Match", tag :: Nil), req(Get, "/static/secret.txt"));
+    let res = router(appWith(files), reqTag);
+    assertEq(expected = 304, status(res));
+    assertEq(expected = "", body(res));
+    assertEq(expected = Some(tag), Web.Response.header("ETag", res));
+    assertEq(expected = Some("bytes"), Web.Response.header("Accept-Ranges", res));
+    let weak = withHeaders(Map.singleton("If-None-Match", "W/${tag}" :: Nil), req(Get, "/static/secret.txt"));
+    assertEq(expected = 304, status(router(appWith(files), weak)));
+    let list = withHeaders(Map.singleton("If-None-Match", "\"other\", ${tag}" :: Nil), req(Get, "/static/secret.txt"));
+    assertEq(expected = 304, status(router(appWith(files), list)));
+    let star = withHeaders(Map.singleton("If-None-Match", "*" :: Nil), req(Get, "/static/secret.txt"));
+    assertEq(expected = 304, status(router(appWith(files), star)));
+    let miss = withHeaders(Map.singleton("If-None-Match", "\"nope\"" :: Nil), req(Get, "/static/secret.txt"));
+    let missRes = router(appWith(files), miss);
+    assertEq(expected = 200, status(missRes));
+    assertEq(expected = Some(tag), Web.Response.header("ETag", missRes))
+
+@Test
+def testParseByteRange(): Unit \ Assert =
+    assertEq(expected = Some((0, 3)), Web.StaticFile.parseByteRange("bytes=0-3", 6));
+    assertEq(expected = Some((2, 5)), Web.StaticFile.parseByteRange("bytes=2-", 6));
+    assertEq(expected = Some((4, 5)), Web.StaticFile.parseByteRange("bytes=-2", 6));
+    assertEq(expected = Some((0, 5)), Web.StaticFile.parseByteRange("bytes=-100", 6));
+    assertEq(expected = Some((2, 5)), Web.StaticFile.parseByteRange("bytes=2-100", 6));
+    assertEq(expected = None, Web.StaticFile.parseByteRange("bytes=6-", 5));
+    assertEq(expected = None, Web.StaticFile.parseByteRange("bytes=-0", 5));
+    assertEq(expected = None, Web.StaticFile.parseByteRange("bytes=4-2", 5));
+    assertEq(expected = None, Web.StaticFile.parseByteRange("bytes=0-1,3-4", 5));
+    assertEq(expected = None, Web.StaticFile.parseByteRange("items=0-1", 5));
+    assertEq(expected = None, Web.StaticFile.parseByteRange("garbage", 5))
+
+@Test
+def testStaticRangeResponses(): Unit \ Assert =
+    let files = demoFiles();
+    let tag = Web.StaticFile.etag(textFile("text/plain; charset=utf-8", "secret"));
+    let partialReq = withHeaders(Map.singleton("Range", "bytes=0-2" :: Nil), req(Get, "/static/secret.txt"));
+    let partial = router(appWith(files), partialReq);
+    assertEq(expected = 206, status(partial));
+    assertEq(expected = Some(textBytes("sec")), bodyBytes(partial));
+    assertEq(expected = Some("bytes 0-2/6"), Web.Response.header("Content-Range", partial));
+    assertEq(expected = Some("bytes"), Web.Response.header("Accept-Ranges", partial));
+    assertEq(expected = Some(tag), Web.Response.header("ETag", partial));
+    let suffixReq = withHeaders(Map.singleton("Range", "bytes=-2" :: Nil), req(Get, "/static/secret.txt"));
+    let suffix = router(appWith(files), suffixReq);
+    assertEq(expected = 206, status(suffix));
+    assertEq(expected = Some(textBytes("et")), bodyBytes(suffix));
+    assertEq(expected = Some("bytes 4-5/6"), Web.Response.header("Content-Range", suffix));
+    let badReq = withHeaders(Map.singleton("Range", "bytes=4-2" :: Nil), req(Get, "/static/secret.txt"));
+    let badRange = router(appWith(files), badReq);
+    assertEq(expected = 200, status(badRange));
+    assertEq(expected = Some(textBytes("secret")), bodyBytes(badRange));
+    let unsatReq = withHeaders(Map.singleton("Range", "bytes=9-" :: Nil), req(Get, "/static/secret.txt"));
+    let unsat = router(appWith(files), unsatReq);
+    assertEq(expected = 416, status(unsat));
+    assertEq(expected = Some("bytes */6"), Web.Response.header("Content-Range", unsat));
+    assertEq(expected = "{\"error\":\"range not satisfiable\"}", body(unsat));
+    let bothReq = withHeaders(
+        Map.insert("Range", "bytes=0-1" :: Nil,
+            Map.insert("If-None-Match", tag :: Nil, Map.empty())),
+        req(Get, "/static/secret.txt"));
+    assertEq(expected = 304, status(router(appWith(files), bothReq)))
+
+@Test
+def testStaticHeadFallsBackToGet(): Unit \ Assert =
+    let res = router(appWith(demoFiles()), req(Web.Method.Head, "/static/secret.txt"));
+    assertEq(expected = 200, status(res));
+    assertEq(expected = Some(textBytes("secret")), bodyBytes(res))

@@ -24,6 +24,11 @@ pub mod Web.Route {
     pub def get(pattern: String, h: Handler): Route =
         mk(Web.Method.Get, pattern, h)
 
+    /// Builds an explicit HEAD route. Without one, HEAD requests fall
+    /// back to the matching GET route (the adapter omits the body).
+    pub def head(pattern: String, h: Handler): Route =
+        mk(Web.Method.Head, pattern, h)
+
     /// Builds a POST route.
     pub def post(pattern: String, h: Handler): Route =
         mk(Web.Method.Post, pattern, h)
@@ -53,8 +58,9 @@ pub mod Web.Route {
 
     /// Routes the request `req` through the route table `routes`.
     /// The first route whose method and pattern both match wins.
-    /// No pattern match at all gives 404; a pattern match with a
-    /// different method gives 405.
+    /// A HEAD request without an explicit HEAD route falls back to the
+    /// matching GET route. No pattern match at all gives 404; a pattern
+    /// match with a different method gives 405 with an `Allow` header.
     pub def router(routes: List[Route], req: Request): Response =
         match find(routes, req) {
             case Some((h, ps)) => h(Web.Request.withParams(ps, req))
@@ -67,35 +73,64 @@ pub mod Web.Route {
 
     /// Finds the first route matching both method and pattern.
     /// Returns the handler together with the path parameters.
+    /// HEAD falls back to GET when no explicit HEAD route exists.
     def find(routes: List[Route], req: Request): Option[(Handler, Map[String, String])] =
+        let wantsHead = eq(Web.Request.method(req), Web.Method.Head);
+        match findExact(routes, req, Web.Request.method(req)) {
+            case Some(hit) => Some(hit)
+            case None => if (wantsHead) findExact(routes, req, Web.Method.Get) else None
+        }
+
+    /// Finds the first route with the given `m` and a matching pattern.
+    def findExact(routes: List[Route], req: Request, m: Method): Option[(Handler, Map[String, String])] =
         match routes {
             case Nil => None
             case r :: rs =>
                 match matchPattern(pattern(r), Web.Request.path(req)) {
                     case Some(ps) =>
-                        if (eq(method(r), Web.Request.method(req)))
+                        if (eq(method(r), m))
                             Some((handlerFn(r), ps))
                         else
-                            find(rs, req)
-                    case None => find(rs, req)
+                            findExact(rs, req, m)
+                    case None => findExact(rs, req, m)
                 }
         }
 
     /// Returns the methods of every route whose pattern matches the
     /// request path, in route-table order without duplicates.
-    /// Empty means 404; otherwise 405 with this list as `Allow`.
+    /// A GET route also implies HEAD. Empty means 404; otherwise 405
+    /// with this list as `Allow`.
     def allowedMethods(routes: List[Route], req: Request, acc: List[Method]): List[Method] =
+        let ms = collectAllowedMethods(routes, req, acc);
+        if (List.exists(m -> eq(m, Web.Method.Head), ms))
+            ms
+        else
+            insertHeadAfterGet(ms, Nil)
+
+    /// Collects the explicit route methods matching the request path.
+    def collectAllowedMethods(routes: List[Route], req: Request, acc: List[Method]): List[Method] =
         match routes {
             case Nil => List.reverse(acc)
             case r :: rs =>
                 match matchPattern(pattern(r), Web.Request.path(req)) {
                     case Some(_) =>
                         if (List.exists(m -> eq(m, method(r)), acc))
-                            allowedMethods(rs, req, acc)
+                            collectAllowedMethods(rs, req, acc)
                         else
-                            allowedMethods(rs, req, method(r) :: acc)
-                    case None => allowedMethods(rs, req, acc)
+                            collectAllowedMethods(rs, req, method(r) :: acc)
+                    case None => collectAllowedMethods(rs, req, acc)
                 }
+        }
+
+    /// Inserts Head right after Get when Get is present.
+    def insertHeadAfterGet(ms: List[Method], acc: List[Method]): List[Method] =
+        match ms {
+            case Nil => List.reverse(acc)
+            case m :: rest =>
+                if (eq(m, Web.Method.Get))
+                    insertHeadAfterGet(rest, Web.Method.Head :: m :: acc)
+                else
+                    insertHeadAfterGet(rest, m :: acc)
         }
 
     /// Matches a pattern such as "/users/{id}" against a path

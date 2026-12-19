@@ -38,7 +38,7 @@ done
 sed "s/serve(8080/serve($PORT/" "$WORK/src/Main.flix" > "$WORK/src/Main.flix.port" && mv "$WORK/src/Main.flix.port" "$WORK/src/Main.flix"
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
-version = "0.6.0"
+version = "0.7.0"
 flix = "0.81.0"
 EOF
 
@@ -148,7 +148,7 @@ want_hdr() {
         exit 1
     fi
 }
-want_hdr POST /users/42 Allow "GET, PUT, DELETE"
+want_hdr POST /users/42 Allow "GET, HEAD, PUT, DELETE"
 want_hdr GET /users Allow "POST"
 want_hdr GET / X-Content-Type-Options nosniff
 want_hdr DELETE /users/7 X-Content-Type-Options nosniff
@@ -157,6 +157,32 @@ if hdr DELETE /users/7 | grep -qi '^content-type:'; then
     exit 1
 fi
 echo "OK: DELETE /users/7 (204) sends no Content-Type"
+
+echo "=== redirects, cookies, forms, HEAD ==="
+check GET /redirect 302 ""
+want_hdr GET /redirect Location "/"
+check GET /set-cookie 200 "Cookie set"
+want_hdr GET /set-cookie Set-Cookie "session=demo; Path=/; SameSite=Lax; HttpOnly"
+check GET /cookie 200 "Cookie: (none)"
+cookie_body="$(curl -s -H 'Cookie: session=abc; theme=dark' "$BASE/cookie")"
+if [ "$cookie_body" != "Cookie: abc" ]; then
+    echo "FAIL: GET /cookie with Cookie header -> '$cookie_body'" >&2
+    exit 1
+fi
+echo "OK: GET /cookie with Cookie header -> $cookie_body"
+check POST /form 200 '"name":"alice smith"' "name=alice+smith&role=admin"
+check POST /form 415 "unsupported media type" "name=x" text/plain
+
+head_code="$(curl -s -o /dev/null -w "%{http_code}" --head "$BASE/")"
+head_type="$(curl -s --head "$BASE/" | awk '/^[Cc]ontent-[Tt]ype:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }')"
+if [ "$head_code" != "200" ]; then
+    echo "FAIL: HEAD / -> $head_code (expected 200)" >&2
+    exit 1
+fi
+case "$head_type" in
+    text/plain*) echo "OK: HEAD / -> $head_code Content-Type: $head_type" ;;
+    *) echo "FAIL: HEAD / returned Content-Type '$head_type'" >&2; exit 1 ;;
+esac
 
 echo "=== static files (GET /static/*) ==="
 check GET /static/index.html 200 "flix-web static demo"
@@ -191,6 +217,39 @@ else
     exit 1
 fi
 
+echo "=== static ETag, conditional GET, ranges ==="
+want_hdr GET /static/hello.txt Accept-Ranges bytes
+curl -s -D /tmp/flix-web-static-headers.txt -o /dev/null "$BASE/static/hello.txt"
+etag="$(awk '/^[Ee][Tt]ag:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-static-headers.txt)"
+case "$etag" in
+    \"*\") echo "OK: GET /static/hello.txt ETag: $etag" ;;
+    *) echo "FAIL: GET /static/hello.txt ETag '$etag'" >&2; exit 1 ;;
+esac
+rm -f /tmp/flix-web-304-body.txt
+code304="$(curl -s -o /tmp/flix-web-304-body.txt -w "%{http_code}" -H "If-None-Match: $etag" "$BASE/static/hello.txt")"
+if [ "$code304" != "304" ] || [ -s /tmp/flix-web-304-body.txt ]; then
+    echo "FAIL: conditional GET /static/hello.txt -> $code304 body '$(cat /tmp/flix-web-304-body.txt 2>/dev/null || true)' (expected 304 with empty body)" >&2
+    exit 1
+fi
+echo "OK: conditional GET /static/hello.txt -> 304"
+
+hello_len="$(wc -c < "$WORK/static/hello.txt" | tr -d ' ')"
+range_code="$(curl -s -D /tmp/flix-web-range-headers.txt -o /tmp/flix-web-range-body.txt -w "%{http_code}" -H 'Range: bytes=0-4' "$BASE/static/hello.txt")"
+range_body="$(cat /tmp/flix-web-range-body.txt)"
+range_cr="$(awk '/^[Cc]ontent-[Rr]ange:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-range-headers.txt)"
+if [ "$range_code" != "206" ] || [ "$range_body" != "Hello" ] || [ "$range_cr" != "bytes 0-4/$hello_len" ]; then
+    echo "FAIL: range GET /static/hello.txt -> $range_code body '$range_body' Content-Range '$range_cr' (expected 206 Hello bytes 0-4/$hello_len)" >&2
+    exit 1
+fi
+echo "OK: range GET /static/hello.txt -> 206 $range_body ($range_cr)"
+unsat_code="$(curl -s -D /tmp/flix-web-range-headers.txt -o /tmp/flix-web-body.txt -w "%{http_code}" -H 'Range: bytes=999-' "$BASE/static/hello.txt")"
+unsat_cr="$(awk '/^[Cc]ontent-[Rr]ange:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-range-headers.txt)"
+if [ "$unsat_code" != "416" ] || [ "$unsat_cr" != "bytes */$hello_len" ] || ! grep -Fq 'range not satisfiable' /tmp/flix-web-body.txt; then
+    echo "FAIL: unsatisfiable range GET /static/hello.txt -> $unsat_code Content-Range '$unsat_cr' body '$(cat /tmp/flix-web-body.txt)'" >&2
+    exit 1
+fi
+echo "OK: unsatisfiable range GET /static/hello.txt -> 416"
+
 echo "=== content type check (415) ==="
 check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}' text/plain
 # curl -d without -H sends application/x-www-form-urlencoded, which must be rejected too.
@@ -209,7 +268,7 @@ kill $SRV 2>/dev/null || true
 wait $SRV 2>/dev/null || true
 trap - EXIT
 
-for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "DELETE /users/7 -> 204" "PUT /users/7 -> 200" "GET / -> 200" "GET /static/index.html -> 200" "GET /static/missing.html -> 404"; do
+for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "DELETE /users/7 -> 204" "PUT /users/7 -> 200" "GET / -> 200" "HEAD / -> 200" "GET /redirect -> 302" "POST /form -> 200" "GET /set-cookie -> 200" "GET /static/index.html -> 200" "GET /static/hello.txt -> 200" "GET /static/hello.txt -> 206" "GET /static/hello.txt -> 304" "GET /static/hello.txt -> 416" "GET /static/missing.html -> 404"; do
     if grep -Fq "$expected_log" server.log; then
         echo "OK: server.log contains '$expected_log'"
     else
