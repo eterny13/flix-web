@@ -62,6 +62,18 @@ pub mod Web.App {
     pub def routesWith(files: Web.StaticFile.StaticFiles): List[Route] =
         get("/", _ -> Response.ok("Hello, Flix!")) ::
         get("/health", _ -> Response.jsonOf(JObject(Map.singleton("status", JString("ok"))))) ::
+        get("/redirect", _ -> Response.found("/")) ::
+        get("/set-cookie", _ -> Response.withCookie("session", "demo", Response.ok("Cookie set"))) ::
+        get("/cookie", req ->
+            match Request.cookie("session", req) {
+                case Some(v) => Response.ok("Cookie: ${v}")
+                case None => Response.ok("Cookie: (none)")
+            }) ::
+        post("/form", req ->
+            match Request.formDecodeStrict(req) {
+                case Ok(ps) => Response.jsonOf(JObject(Map.map(v -> JString(v), ps)))
+                case Err(res) => res
+            }) ::
         post("/echo", req ->
             match Request.jsonBody(req) {
                 case Ok(json) => Response.jsonOf(json)

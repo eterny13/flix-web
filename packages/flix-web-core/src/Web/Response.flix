@@ -55,7 +55,12 @@ pub mod Web.Response {
 
     /// 200 with a raw binary body such as a PNG or a font file.
     pub def binary(contentType: String, data: List[Int8]): Response =
-        Response({ status = 200, contentType = contentType, body = "", bodyBytes = Some(data), headers = Map.empty() })
+        binaryWithStatus(200, contentType, data)
+
+    /// A response with `status` and a raw binary body such as a
+    /// 206 Partial Content slice of a static file.
+    pub def binaryWithStatus(status: Int32, contentType: String, data: List[Int8]): Response =
+        Response({ status = status, contentType = contentType, body = "", bodyBytes = Some(data), headers = Map.empty() })
 
     /// Returns a copy of `r` with the header `name` set to `value`.
     /// An existing header with the same name (case-insensitive) is replaced.
@@ -71,6 +76,44 @@ pub mod Web.Response {
                     bodyBytes = x#bodyBytes,
                     headers = Map.insert(name, value :: Nil, kept)
                 })
+        }
+
+    /// Returns a copy of `r` with `value` appended to the header `name`
+    /// (case-insensitive). Unlike `withHeader`, existing values are kept;
+    /// multiple Set-Cookie headers are the common case.
+    pub def addHeader(name: String, value: String, r: Response): Response =
+        match r {
+            case Response(x) =>
+                let lower = String.toLowerCase(name);
+                let existing = List.foldLeft((acc, kv) -> match kv {
+                    case (k, vs) =>
+                        if (String.toLowerCase(k) == lower)
+                            List.append(acc, vs)
+                        else
+                            acc
+                }, Nil, Map.toList(x#headers));
+                let kept = Map.filterWithKey((k, _) -> String.toLowerCase(k) != lower, x#headers);
+                Response({
+                    status = x#status,
+                    contentType = x#contentType,
+                    body = x#body,
+                    bodyBytes = x#bodyBytes,
+                    headers = Map.insert(name, List.append(existing, value :: Nil), kept)
+                })
+        }
+
+    /// Adds a Set-Cookie header with safe default options
+    /// (Path=/, HttpOnly, SameSite=Lax). Invalid names or values are
+    /// ignored, leaving `r` unchanged.
+    pub def withCookie(name: String, value: String, r: Response): Response =
+        withCookieOptions(name, value, Web.Cookie.defaultOptions(), r)
+
+    /// Adds a Set-Cookie header using the given cookie options.
+    /// Invalid names, values, or attributes are ignored.
+    pub def withCookieOptions(name: String, value: String, options: Web.Cookie.CookieOptions, r: Response): Response =
+        match Web.Cookie.serialize(name, value, options) {
+            case Some(cookie) => addHeader("Set-Cookie", cookie, r)
+            case None => r
         }
 
     /// Returns the first value of the response header `name`
@@ -143,4 +186,45 @@ pub mod Web.Response {
     /// e.g. "GET, PUT, DELETE".
     pub def methodNotAllowedWith(allowed: List[Method]): Response =
         withHeader("Allow", List.join(", ", List.map(Web.Method.toString, allowed)), methodNotAllowed())
+
+    /// 401 Unauthorized, as {"error": "Unauthorized"}.
+    pub def unauthorized(): Response =
+        errorJson(401, "Unauthorized")
+
+    /// 403 Forbidden, as {"error": "Forbidden"}.
+    pub def forbidden(): Response =
+        errorJson(403, "Forbidden")
+
+    /// 500 Internal Server Error, as {"error": "Internal Server Error"}.
+    pub def internalServerError(): Response =
+        errorJson(500, "Internal Server Error")
+
+    /// 304 Not Modified: no body, used for conditional GET responses.
+    pub def notModified(): Response =
+        mk(304, "text/plain; charset=utf-8", "")
+
+    /// A redirect response with the given status and `Location` header.
+    /// The body is empty.
+    pub def redirect(status: Int32, location: String): Response =
+        withHeader("Location", location, mk(status, "text/plain; charset=utf-8", ""))
+
+    /// 301 Moved Permanently with a `Location` header.
+    pub def movedPermanently(location: String): Response =
+        redirect(301, location)
+
+    /// 302 Found with a `Location` header.
+    pub def found(location: String): Response =
+        redirect(302, location)
+
+    /// 303 See Other with a `Location` header (use after a POST).
+    pub def seeOther(location: String): Response =
+        redirect(303, location)
+
+    /// 307 Temporary Redirect with a `Location` header.
+    pub def temporaryRedirect(location: String): Response =
+        redirect(307, location)
+
+    /// 308 Permanent Redirect with a `Location` header.
+    pub def permanentRedirect(location: String): Response =
+        redirect(308, location)
 }

@@ -1,0 +1,281 @@
+/// CORS (Cross-Origin Resource Sharing): pure middleware and a helper
+/// that wraps a route table with CORS headers and OPTIONS preflight
+/// handling. Plain core: no Java import, no effect.
+pub mod Web.Cors {
+    use Web.Method.{Method, Options}
+    use Web.Request.Request
+    use Web.Response.Response
+    use Web.Route.{Route, Handler}
+
+    /// CORS policy. `allowOrigins` may contain "*" (any origin) or exact
+    /// origins such as "https://example.com". When `allowCredentials` is
+    /// true, a wildcard origin is echoed back instead of "*".
+    pub enum CorsConfig({
+        allowOrigins      = List[String],
+        allowMethods      = List[Method],
+        allowHeaders      = List[String],
+        exposeHeaders     = List[String],
+        allowCredentials  = Bool,
+        maxAgeSeconds     = Option[Int32]
+    })
+
+    /// Default CORS policy: any origin, common methods, JSON/Authorization
+    /// request headers, credentials off, preflight cached for one day.
+    pub def defaultConfig(): CorsConfig =
+        CorsConfig.CorsConfig({
+            allowOrigins = "*" :: Nil,
+            allowMethods = Web.Method.Get :: Web.Method.Post :: Web.Method.Put ::
+                Web.Method.Delete :: Web.Method.Patch :: Web.Method.Head :: Nil,
+            allowHeaders = "Content-Type" :: "Authorization" :: Nil,
+            exposeHeaders = Nil,
+            allowCredentials = false,
+            maxAgeSeconds = Some(86400)
+        })
+
+    /// Returns a copy of `c` with the allowed origins replaced.
+    pub def withAllowOrigins(origins: List[String], c: CorsConfig): CorsConfig =
+        match c {
+            case CorsConfig.CorsConfig(x) => CorsConfig.CorsConfig({
+                allowOrigins = origins,
+                allowMethods = x#allowMethods,
+                allowHeaders = x#allowHeaders,
+                exposeHeaders = x#exposeHeaders,
+                allowCredentials = x#allowCredentials,
+                maxAgeSeconds = x#maxAgeSeconds
+            })
+        }
+
+    /// Returns a copy of `c` with the allowed methods replaced.
+    pub def withAllowMethods(methods: List[Method], c: CorsConfig): CorsConfig =
+        match c {
+            case CorsConfig.CorsConfig(x) => CorsConfig.CorsConfig({
+                allowOrigins = x#allowOrigins,
+                allowMethods = methods,
+                allowHeaders = x#allowHeaders,
+                exposeHeaders = x#exposeHeaders,
+                allowCredentials = x#allowCredentials,
+                maxAgeSeconds = x#maxAgeSeconds
+            })
+        }
+
+    /// Returns a copy of `c` with the allowed request headers replaced.
+    pub def withAllowHeaders(headers: List[String], c: CorsConfig): CorsConfig =
+        match c {
+            case CorsConfig.CorsConfig(x) => CorsConfig.CorsConfig({
+                allowOrigins = x#allowOrigins,
+                allowMethods = x#allowMethods,
+                allowHeaders = headers,
+                exposeHeaders = x#exposeHeaders,
+                allowCredentials = x#allowCredentials,
+                maxAgeSeconds = x#maxAgeSeconds
+            })
+        }
+
+    /// Returns a copy of `c` with the exposed response headers replaced.
+    pub def withExposeHeaders(headers: List[String], c: CorsConfig): CorsConfig =
+        match c {
+            case CorsConfig.CorsConfig(x) => CorsConfig.CorsConfig({
+                allowOrigins = x#allowOrigins,
+                allowMethods = x#allowMethods,
+                allowHeaders = x#allowHeaders,
+                exposeHeaders = headers,
+                allowCredentials = x#allowCredentials,
+                maxAgeSeconds = x#maxAgeSeconds
+            })
+        }
+
+    /// Returns a copy of `c` with allowCredentials set to `v`.
+    pub def withAllowCredentials(v: Bool, c: CorsConfig): CorsConfig =
+        match c {
+            case CorsConfig.CorsConfig(x) => CorsConfig.CorsConfig({
+                allowOrigins = x#allowOrigins,
+                allowMethods = x#allowMethods,
+                allowHeaders = x#allowHeaders,
+                exposeHeaders = x#exposeHeaders,
+                allowCredentials = v,
+                maxAgeSeconds = x#maxAgeSeconds
+            })
+        }
+
+    /// Returns a copy of `c` with the preflight max age set in seconds.
+    pub def withMaxAge(seconds: Int32, c: CorsConfig): CorsConfig =
+        match c {
+            case CorsConfig.CorsConfig(x) => CorsConfig.CorsConfig({
+                allowOrigins = x#allowOrigins,
+                allowMethods = x#allowMethods,
+                allowHeaders = x#allowHeaders,
+                exposeHeaders = x#exposeHeaders,
+                allowCredentials = x#allowCredentials,
+                maxAgeSeconds = Some(seconds)
+            })
+        }
+
+    /// Returns a copy of `c` that sends no Access-Control-Max-Age header.
+    pub def withoutMaxAge(c: CorsConfig): CorsConfig =
+        match c {
+            case CorsConfig.CorsConfig(x) => CorsConfig.CorsConfig({
+                allowOrigins = x#allowOrigins,
+                allowMethods = x#allowMethods,
+                allowHeaders = x#allowHeaders,
+                exposeHeaders = x#exposeHeaders,
+                allowCredentials = x#allowCredentials,
+                maxAgeSeconds = None
+            })
+        }
+
+    /// CORS middleware. Requests without an Origin header pass through
+    /// untouched. Requests from an allowed origin get CORS response
+    /// headers. Preflight requests (OPTIONS with Origin and
+    /// Access-Control-Request-Method) are answered directly with 204
+    /// and the CORS headers, or 403 when the origin, method, or
+    /// requested headers are not allowed.
+    pub def middleware(config: CorsConfig): Web.Middleware.Middleware =
+        h -> req ->
+            match Web.Request.header("Origin", req) {
+                case None => h(req)
+                case Some(origin) =>
+                    if (not originAllowed(config, origin))
+                        if (isPreflight(req)) Response.errorJson(403, "CORS origin not allowed")
+                        else h(req)
+                    else if (isPreflight(req))
+                        preflightResponse(config, origin, req)
+                    else
+                        addCorsHeaders(config, origin, h(req))
+            }
+
+    /// Wraps every route in `routes` with the CORS middleware and adds an
+    /// OPTIONS route for each existing pattern, so preflight and plain
+    /// OPTIONS requests can be answered without a catch-all wildcard
+    /// turning unknown paths into 405s.
+    pub def apply(config: CorsConfig, routes: List[Route]): List[Route] =
+        let mw = middleware(config);
+        let wrapped = Web.Middleware.wrapRoutes(mw, routes);
+        let optionRoutes = List.map(pattern ->
+            Web.Route.mk(Options, pattern, optionsResponder(config)),
+            uniquePatterns(routes, Nil));
+        List.append(wrapped, Web.Middleware.wrapRoutes(mw, optionRoutes))
+
+    /// Handler used for generated OPTIONS routes (when not a preflight).
+    def optionsResponder(config: CorsConfig): Handler =
+        _ -> Response.withHeader("Allow", allowMethodsHeader(config), Response.noContent())
+
+    /// Returns the distinct route patterns in route-table order.
+    def uniquePatterns(routes: List[Route], acc: List[String]): List[String] =
+        match routes {
+            case Nil => List.reverse(acc)
+            case r :: rs =>
+                let p = Web.Route.pattern(r);
+                if (List.exists(q -> q == p, acc))
+                    uniquePatterns(rs, acc)
+                else
+                    uniquePatterns(rs, p :: acc)
+        }
+
+    /// True if `req` is a CORS preflight request.
+    def isPreflight(req: Request): Bool =
+        Web.Method.eq(Web.Request.method(req), Options) and
+        not Option.isEmpty(Web.Request.header("Access-Control-Request-Method", req))
+
+    /// True if `origin` matches the configured allow-list.
+    def originAllowed(config: CorsConfig, origin: String): Bool =
+        match config {
+            case CorsConfig.CorsConfig(x) =>
+                List.exists(allowed -> allowed == "*" or allowed == origin, x#allowOrigins)
+        }
+
+    /// Validates a preflight request and returns 204 with CORS headers,
+    /// or 403 when the requested method/headers are not allowed.
+    def preflightResponse(config: CorsConfig, origin: String, req: Request): Response =
+        let reqMethod = Option.getWithDefault("", Web.Request.header("Access-Control-Request-Method", req));
+        if (not methodAllowed(config, reqMethod) or not requestedHeadersAllowed(config, req))
+            Response.errorJson(403, "CORS preflight rejected")
+        else
+            let res1 = Response.noContent();
+            let res2 = addCorsHeaders(config, origin, res1);
+            let res3 = Response.withHeader("Access-Control-Allow-Methods", allowMethodsHeader(config), res2);
+            let res4 = addAllowHeaders(config, req, res3);
+            let res5 = addMaxAge(config, res4);
+            Response.withHeader("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers", res5)
+
+    /// Adds the standard CORS response headers for `origin`.
+    def addCorsHeaders(config: CorsConfig, origin: String, res: Response): Response =
+        match config {
+            case CorsConfig.CorsConfig(x) =>
+                let res1 = Response.withHeader("Access-Control-Allow-Origin", allowOriginValue(x#allowOrigins, x#allowCredentials, origin), res);
+                let res2 = if (x#allowCredentials) Response.withHeader("Access-Control-Allow-Credentials", "true", res1) else res1;
+                let res3 = if (List.isEmpty(x#exposeHeaders))
+                    res2
+                else
+                    Response.withHeader("Access-Control-Expose-Headers", List.join(", ", x#exposeHeaders), res2);
+                Response.addHeader("Vary", "Origin", res3)
+        }
+
+    /// The Access-Control-Allow-Origin value: exact origin if listed,
+    /// otherwise "*" unless credentials require echoing the origin.
+    def allowOriginValue(origins: List[String], allowCredentials: Bool, origin: String): String =
+        if (List.exists(o -> o == origin, origins))
+            origin
+        else if (allowCredentials)
+            origin
+        else
+            "*"
+
+    /// True if the requested method is in the configured allow-list.
+    def methodAllowed(config: CorsConfig, requested: String): Bool =
+        match config {
+            case CorsConfig.CorsConfig(x) =>
+                let lower = String.toLowerCase(requested);
+                List.exists(m -> String.toLowerCase(Web.Method.toString(m)) == lower, x#allowMethods)
+        }
+
+    /// True if every requested header is allowed (or "*" is configured).
+    def requestedHeadersAllowed(config: CorsConfig, req: Request): Bool =
+        match Web.Request.header("Access-Control-Request-Headers", req) {
+            case None => true
+            case Some(raw) =>
+                match config {
+                    case CorsConfig.CorsConfig(x) =>
+                        if (List.exists(h -> h == "*", x#allowHeaders))
+                            true
+                        else
+                            not List.exists(h -> not headerAllowed(x#allowHeaders, h), String.splitOn(substr = ",", raw))
+                }
+        }
+
+    /// True if one header name from Access-Control-Request-Headers is
+    /// empty or present in the allow-list (case-insensitive).
+    def headerAllowed(allowList: List[String], raw: String): Bool =
+        let name = String.trim(raw);
+        String.isEmpty(name) or
+        List.exists(a -> String.toLowerCase(a) == String.toLowerCase(name), allowList)
+
+    /// Renders the Access-Control-Allow-Methods header value.
+    def allowMethodsHeader(config: CorsConfig): String =
+        match config {
+            case CorsConfig.CorsConfig(x) => List.join(", ", List.map(Web.Method.toString, x#allowMethods))
+        }
+
+    /// Adds Access-Control-Allow-Headers when there is something to send.
+    def addAllowHeaders(config: CorsConfig, req: Request, res: Response): Response =
+        match config {
+            case CorsConfig.CorsConfig(x) =>
+                if (List.exists(h -> h == "*", x#allowHeaders))
+                    match Web.Request.header("Access-Control-Request-Headers", req) {
+                        case Some(requested) => Response.withHeader("Access-Control-Allow-Headers", requested, res)
+                        case None => Response.withHeader("Access-Control-Allow-Headers", "*", res)
+                    }
+                else if (List.isEmpty(x#allowHeaders))
+                    res
+                else
+                    Response.withHeader("Access-Control-Allow-Headers", List.join(", ", x#allowHeaders), res)
+        }
+
+    /// Adds Access-Control-Max-Age when configured.
+    def addMaxAge(config: CorsConfig, res: Response): Response =
+        match config {
+            case CorsConfig.CorsConfig(x) => match x#maxAgeSeconds {
+                case Some(seconds) => Response.withHeader("Access-Control-Max-Age", "${seconds}", res)
+                case None => res
+            }
+        }
+}

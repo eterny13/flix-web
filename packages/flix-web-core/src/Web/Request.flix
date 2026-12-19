@@ -142,6 +142,67 @@ pub mod Web.Request {
     pub def header(name: String, r: Request): Option[String] =
         findHeader(String.toLowerCase(name), Map.toList(headers(r)))
 
+    /// Parses every `Cookie` request header into one map. If a cookie
+    /// name appears more than once, the first value wins.
+    pub def cookies(r: Request): Map[String, String] =
+        let entries = List.foldLeft((acc, kv) -> match kv {
+            case (k, vs) =>
+                if (String.toLowerCase(k) == "cookie")
+                    List.append(acc, vs)
+                else
+                    acc
+        }, Nil, Map.toList(headers(r)));
+        List.foldLeft((acc, v) -> mergeCookieMap(acc, Web.Cookie.parse(v)), Map.empty(), entries)
+
+    /// Merges parsed cookies into `acc` without overwriting existing names.
+    def mergeCookieMap(acc: Map[String, String], parsed: Map[String, String]): Map[String, String] =
+        Map.foldLeftWithKey((m, k, v) -> if (Map.memberOf(k, m)) m else Map.insert(k, v, m), acc, parsed)
+
+    /// Returns the request cookie `name`, or None if absent.
+    pub def cookie(name: String, r: Request): Option[String] =
+        Map.get(name, cookies(r))
+
+    /// True if the request Content-Type is application/x-www-form-urlencoded.
+    pub def isForm(r: Request): Bool =
+        mediaType(r) == Some("application/x-www-form-urlencoded")
+
+    /// Parses the request body as an HTML form
+    /// (`application/x-www-form-urlencoded`). Keys and values are
+    /// percent-decoded and "+" becomes a space.
+    pub def formParams(r: Request): Map[String, String] =
+        parseForm(body(r))
+
+    /// Like `formParams`, but returns a ready-made 415 response unless
+    /// the request Content-Type is application/x-www-form-urlencoded.
+    pub def formDecodeStrict(r: Request): Result[Response, Map[String, String]] =
+        if (isForm(r))
+            Ok(formParams(r))
+        else
+            Err(Web.Response.errorJson(415, "unsupported media type: expected application/x-www-form-urlencoded"))
+
+    /// Parses a form-encoded body such as "name=alice+smith&role=admin"
+    /// into a map. Both keys and values are percent-decoded, and "+"
+    /// is treated as a space. A pair without "=" gets the empty value.
+    pub def parseForm(raw: String): Map[String, String] =
+        if (String.isEmpty(raw))
+            Map.empty()
+        else
+            List.foldLeft(addFormPair, Map.empty(), String.splitOn(substr = "&", raw))
+
+    /// Decodes one form component ("+" to space, then percent-decoding).
+    def decodeFormComponent(s: String): String =
+        percentDecode(String.replace(src = "+", dst = " ", s))
+
+    /// Adds one "k=v" form pair to `acc`, decoding key and value.
+    def addFormPair(acc: Map[String, String], pair: String): Map[String, String] =
+        match String.splitOn(substr = "=", pair) {
+            case Nil => acc
+            case k :: Nil => Map.insert(decodeFormComponent(k), "", acc)
+            case k :: v :: rest =>
+                let rawVal = List.join("=", v :: rest);
+                Map.insert(decodeFormComponent(k), decodeFormComponent(rawVal), acc)
+        }
+
     /// Searches header entries case-insensitively and returns the first value.
     def findHeader(targetLower: String, entries: List[(String, List[String])]): Option[String] =
         match entries {

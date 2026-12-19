@@ -7,11 +7,20 @@ pub mod Web.StaticFile {
     use Web.Response.Response
     use Web.Route.Handler
 
-    /// One static file: its content type and raw bytes.
+    /// One static file: its content type, raw bytes, and strong ETag.
     pub enum StaticFile({
         contentType = String,
-        body        = List[Int8]
+        body        = List[Int8],
+        etag        = String
     })
+
+    /// The result of checking a `Range` header against a file length.
+    pub enum RangeOutcome {
+        case NoRange,
+        case IgnoredRange,
+        case PartialRange(Int32, Int32),
+        case UnsatisfiableRange
+    }
 
     /// A table of static files keyed by normalized relative path
     /// such as "index.html" or "img/logo.png" (no leading "./" or "/").
@@ -21,8 +30,9 @@ pub mod Web.StaticFile {
     pub def empty(): StaticFiles = Map.empty()
 
     /// Builds a static file from a content type and raw bytes.
+    /// The ETag is derived deterministically from the bytes.
     pub def file(contentType: String, body: List[Int8]): StaticFile =
-        StaticFile({ contentType = contentType, body = body })
+        StaticFile({ contentType = contentType, body = body, etag = computeEtag(body) })
 
     /// Returns the content type of the static file `f`.
     pub def fileContentType(f: StaticFile): String = match f {
@@ -33,6 +43,21 @@ pub mod Web.StaticFile {
     pub def fileBody(f: StaticFile): List[Int8] = match f {
         case StaticFile(x) => x#body
     }
+
+    /// Returns the strong ETag of the static file `f`, quotes included.
+    pub def etag(f: StaticFile): String = match f {
+        case StaticFile(x) => x#etag
+    }
+
+    /// Computes a deterministic strong ETag ("<size>-<hash>") from bytes.
+    /// The hash is a 31-based rolling hash reduced modulo 1,000,000,007.
+    def computeEtag(bs: List[Int8]): String =
+        let h = List.foldLeft((acc, b) ->
+            let n = Int8.toInt32(b);
+            let ub = if (n < 0) n + 256 else n;
+            Int64.remainder(acc * 31i64 + Int32.toInt64(ub), 1000000007i64),
+            0i64, bs);
+        "\"${List.length(bs)}-${h}\""
 
     /// Returns the extension of `fileName` in lowercase, without the dot.
     /// "index.html" gives "html", "img/a.tar.gz" gives "gz",
@@ -129,17 +154,158 @@ pub mod Web.StaticFile {
             case None => None
         }
 
-    /// Serves `rawPath` from `files`: 200 with the file's content type
-    /// and raw bytes, or 404 when the path is missing or unsafe.
+    /// Serves `rawPath` from `files`: 200 with the file's content type,
+    /// raw bytes, ETag and Accept-Ranges, or 404 when the path is
+    /// missing or unsafe.
     pub def response(rawPath: String, files: StaticFiles): Response =
         match lookup(rawPath, files) {
-            case Some(f) => Response.binary(fileContentType(f), fileBody(f))
+            case Some(f) => fullResponse(f)
             case None => Response.notFound()
         }
 
+    /// Serves `rawPath` with conditional-GET and single byte-range
+    /// support:
+    ///
+    /// - If-None-Match matching the file ETag gives 304 (no body).
+    /// - A valid single "bytes=start-end", "bytes=start-", or
+    ///   "bytes=-suffix" Range gives 206 with the requested slice and
+    ///   Content-Range. An unsatisfiable range gives 416 with
+    ///   "Content-Range: bytes * /total". Malformed or multi-range
+    ///   headers are ignored and get the full 200 response.
+    /// - Otherwise the full 200 response is returned.
+    pub def conditionalResponse(req: Request, rawPath: String, files: StaticFiles): Response =
+        match lookup(rawPath, files) {
+            case None => Response.notFound()
+            case Some(f) =>
+                let tag = etag(f);
+                match Web.Request.header("If-None-Match", req) {
+                    case Some(inm) =>
+                        if (etagMatches(inm, tag))
+                            Response.withHeader("ETag", tag,
+                                Response.withHeader("Accept-Ranges", "bytes", Response.notModified()))
+                        else
+                            rangeOrFull(req, f)
+                    case None => rangeOrFull(req, f)
+                }
+        }
+
+    /// Returns the full 200 response for a static file with its ETag
+    /// and Accept-Ranges headers.
+    def fullResponse(f: StaticFile): Response =
+        Response.withHeader("ETag", etag(f),
+            Response.withHeader("Accept-Ranges", "bytes",
+                Response.binary(fileContentType(f), fileBody(f))))
+
+    /// Applies a Range header to `f`, falling back to the full response.
+    def rangeOrFull(req: Request, f: StaticFile): Response =
+        let total = List.length(fileBody(f));
+        match classifyRange(Web.Request.header("Range", req), total) {
+            case RangeOutcome.PartialRange(s, e) =>
+                let part = List.slice(start = s, end = e + 1, fileBody(f));
+                let res1 = Response.binaryWithStatus(206, fileContentType(f), part);
+                let res2 = Response.withHeader("Content-Range", "bytes ${s}-${e}/${total}", res1);
+                let res3 = Response.withHeader("Accept-Ranges", "bytes", res2);
+                Response.withHeader("ETag", etag(f), res3)
+            case RangeOutcome.UnsatisfiableRange =>
+                let res1 = Response.errorJson(416, "range not satisfiable");
+                let res2 = Response.withHeader("Content-Range", "bytes */${total}", res1);
+                let res3 = Response.withHeader("Accept-Ranges", "bytes", res2);
+                Response.withHeader("ETag", etag(f), res3)
+            case _ => fullResponse(f)
+        }
+
+    /// Parses a single-range `Range` header value against `total` bytes.
+    /// Returns the inclusive (start, end) pair, or None when the header
+    /// is malformed, unsupported, or unsatisfiable.
+    pub def parseByteRange(headerValue: String, total: Int32): Option[(Int32, Int32)] =
+        match classifyRange(Some(headerValue), total) {
+            case RangeOutcome.PartialRange(s, e) => Some((s, e))
+            case _ => None
+        }
+
+    /// Classifies a Range header value for a file of `total` bytes.
+    def classifyRange(value: Option[String], total: Int32): RangeOutcome =
+        match value {
+            case None => RangeOutcome.NoRange
+            case Some(v) =>
+                let s = String.trim(v);
+                if (not String.startsWith(prefix = "bytes=", s))
+                    RangeOutcome.IgnoredRange
+                else
+                    let spec = String.trim(String.slice(start = 6, end = String.length(s), s));
+                    if (String.contains(substr = ",", spec))
+                        RangeOutcome.IgnoredRange
+                    else
+                        parseRangeSpec(spec, total)
+        }
+
+    /// Parses "start-end", "start-", or "-suffix" after "bytes=".
+    def parseRangeSpec(spec: String, total: Int32): RangeOutcome =
+        match String.splitOn(substr = "-", spec) {
+            case startRaw :: endRaw :: Nil =>
+                let startS = String.trim(startRaw);
+                let endS = String.trim(endRaw);
+                if (String.isEmpty(startS))
+                    parseSuffixRange(endS, total)
+                else
+                    parseStartRange(startS, endS, total)
+            case _ => RangeOutcome.IgnoredRange
+        }
+
+    /// Parses a suffix range such as "-3" (the last 3 bytes).
+    def parseSuffixRange(endS: String, total: Int32): RangeOutcome =
+        match Int32.fromString(endS) {
+            case None => RangeOutcome.IgnoredRange
+            case Some(suffix) =>
+                if (suffix <= 0 or total <= 0)
+                    RangeOutcome.UnsatisfiableRange
+                else
+                    RangeOutcome.PartialRange(Int32.max(0, total - suffix), total - 1)
+        }
+
+    /// Parses a range with an explicit start such as "0-3" or "5-".
+    def parseStartRange(startS: String, endS: String, total: Int32): RangeOutcome =
+        match Int32.fromString(startS) {
+            case None => RangeOutcome.IgnoredRange
+            case Some(start) =>
+                if (start < 0)
+                    RangeOutcome.IgnoredRange
+                else if (start >= total)
+                    RangeOutcome.UnsatisfiableRange
+                else if (String.isEmpty(endS))
+                    RangeOutcome.PartialRange(start, total - 1)
+                else
+                    match Int32.fromString(endS) {
+                        case None => RangeOutcome.IgnoredRange
+                        case Some(rawEnd) =>
+                            if (rawEnd < start)
+                                RangeOutcome.IgnoredRange
+                            else
+                                RangeOutcome.PartialRange(start, Int32.min(rawEnd, total - 1))
+                    }
+        }
+
+    /// True if an If-None-Match header value matches `tag`. Handles "*",
+    /// comma-separated lists, weak prefixes, and surrounding whitespace.
+    def etagMatches(headerValue: String, tag: String): Bool =
+        List.exists(token -> tokenMatches(tag, token), String.splitOn(substr = ",", headerValue))
+
+    /// True if one If-None-Match token matches `tag`.
+    def tokenMatches(tag: String, rawToken: String): Bool =
+        let t = String.trim(rawToken);
+        t == "*" or stripWeak(t) == stripWeak(tag)
+
+    /// Removes a leading weak validator prefix "W/" if present.
+    def stripWeak(tag: String): String =
+        if (String.startsWith(prefix = "W/", tag))
+            String.slice(start = 2, end = String.length(tag), tag)
+        else
+            tag
+
     /// A handler that serves the wildcard parameter of a route such as
-    /// get("/static/*", ...) from `files`. A request without a wildcard
-    /// parameter, or one whose file is missing, gets 404.
+    /// get("/static/*", ...) from `files` with conditional and range
+    /// support. A request without a wildcard parameter, or one whose
+    /// file is missing, gets 404.
     pub def fileHandler(files: StaticFiles): Handler =
-        req -> response(Option.getWithDefault("", Web.Request.wildcard(req)), files)
+        req -> conditionalResponse(req, Option.getWithDefault("", Web.Request.wildcard(req)), files)
 }
