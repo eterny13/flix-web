@@ -9,11 +9,14 @@ pub mod Web.Response {
     /// Follows the standard library shape for HttpRequest /
     /// HttpResponse: a single-case enum holding a record.
     /// `contentType` is sent as the Content-Type header; `headers`
-    /// holds every other response header.
+    /// holds every other response header. `body` is the UTF-8 text
+    /// body; `bodyBytes` holds a raw binary body instead (static
+    /// files such as PNGs), in which case `body` is "".
     pub enum Response({
         status      = Int32,
         contentType = String,
         body        = String,
+        bodyBytes   = Option[List[Int8]],
         headers     = Map[String, List[String]]
     })
 
@@ -28,8 +31,15 @@ pub mod Web.Response {
     }
 
     /// Returns the body of the response `r`.
+    /// Empty when the response carries raw bytes instead.
     pub def body(r: Response): String = match r {
         case Response(x) => x#body
+    }
+
+    /// Returns the raw binary body of the response `r`, or None
+    /// when the response carries a UTF-8 text body.
+    pub def bodyBytes(r: Response): Option[List[Int8]] = match r {
+        case Response(x) => x#bodyBytes
     }
 
     /// Returns the extra headers of the response `r`
@@ -41,7 +51,11 @@ pub mod Web.Response {
     /// Builds a response with the given status, content type, body.
     /// It has no extra headers; add them with `withHeader`.
     pub def mk(status: Int32, contentType: String, body: String): Response =
-        Response({ status = status, contentType = contentType, body = body, headers = Map.empty() })
+        Response({ status = status, contentType = contentType, body = body, bodyBytes = None, headers = Map.empty() })
+
+    /// 200 with a raw binary body such as a PNG or a font file.
+    pub def binary(contentType: String, data: List[Int8]): Response =
+        Response({ status = 200, contentType = contentType, body = "", bodyBytes = Some(data), headers = Map.empty() })
 
     /// Returns a copy of `r` with the header `name` set to `value`.
     /// An existing header with the same name (case-insensitive) is replaced.
@@ -54,6 +68,7 @@ pub mod Web.Response {
                     status = x#status,
                     contentType = x#contentType,
                     body = x#body,
+                    bodyBytes = x#bodyBytes,
                     headers = Map.insert(name, value :: Nil, kept)
                 })
         }

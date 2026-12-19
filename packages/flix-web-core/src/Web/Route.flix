@@ -101,23 +101,44 @@ pub mod Web.Route {
     /// Matches a pattern such as "/users/{id}" against a path
     /// such as "/users/42". Returns the captured parameters,
     /// or None when the pattern does not match.
+    /// A trailing "*" captures the rest of the path, including its
+    /// slashes, as one parameter named "*": "/static/*" matches
+    /// "/static/a/b.txt" with "*" = "a/b.txt". Because path segments
+    /// are compared one by one, "*" only means wildcard at the end.
     pub def matchPattern(pattern: String, path: String): Option[Map[String, String]] =
         matchSegments(segments(pattern), segments(path), Map.empty())
 
     /// Matches pattern segments against path segments, one by one.
-    /// A "{name}" segment captures one path segment into `acc`.
+    /// A "{name}" segment captures one path segment into `acc`;
+    /// a trailing "*" captures every remaining segment at once.
     def matchSegments(pats: List[String], paths: List[String], acc: Map[String, String]): Option[Map[String, String]] =
-        match (pats, paths) {
-            case (Nil, Nil) => Some(acc)
-            case (p :: ps, x :: xs) =>
-                if (isParam(p))
-                    matchSegments(ps, xs, Map.insert(paramName(p), x, acc))
-                else if (p == x)
-                    matchSegments(ps, xs, acc)
+        match pats {
+            case Nil =>
+                if (List.isEmpty(paths)) Some(acc) else None
+            case p :: Nil =>
+                if (p == Web.Request.wildcardName())
+                    Some(Map.insert(p, List.join("/", paths), acc))
                 else
-                    None
-            case _ => None
+                    match paths {
+                        case x :: Nil => matchOne(p, x, Nil, Nil, acc)
+                        case _ => None
+                    }
+            case p :: ps =>
+                match paths {
+                    case x :: xs => matchOne(p, x, ps, xs, acc)
+                    case Nil => None
+                }
         }
+
+    /// Matches one pattern segment `p` against one path segment `x`,
+    /// then continues with the remaining pattern and path segments.
+    def matchOne(p: String, x: String, ps: List[String], xs: List[String], acc: Map[String, String]): Option[Map[String, String]] =
+        if (isParam(p))
+            matchSegments(ps, xs, Map.insert(paramName(p), x, acc))
+        else if (p == x)
+            matchSegments(ps, xs, acc)
+        else
+            None
 
     /// Returns true if the segment is a "{name}" parameter.
     def isParam(seg: String): Bool =
