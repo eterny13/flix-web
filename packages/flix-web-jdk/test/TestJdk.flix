@@ -15,7 +15,8 @@ use core::Web.Method.{Method, Get, Post}
 use core::Web.Request.{Request, header, mk, parseQuery, withHeaders}
 use core::Web.Request.{body => requestBody}
 use core::Web.Response.{Response, body, ok, status, withHeader}
-use core::Web.Route.{Route, get, post}
+use core::Web.Route.{Route, get, post, head => headRoute}
+use core::Web.Cors.{apply => corsApply, defaultConfig => corsDefaultConfig, withAllowOrigins => corsWithAllowOrigins}
 
 def jdkReq(method: Method, path: String): Request =
     mk(method, path, Map.empty(), "")
@@ -483,7 +484,7 @@ def testJdkHttpHeadFallsBackToGet(): Unit \ { Assert, IO } =
 def testJdkHttpExplicitHeadRoute(): Unit \ { Assert, IO } =
     let routes =
         get("/h", _ -> withHeader("X-From", "get", ok("get-body"))) ::
-        Web.Route.head("/h", _ -> withHeader("X-From", "head", ok("head-body"))) ::
+        headRoute("/h", _ -> withHeader("X-From", "head", ok("head-body"))) ::
         Nil;
     let ((code, respBody), (hcode, xfrom)) = withTestServer(routes, port -> (
         sendRequest(port, "HEAD", "/h", None, None),
@@ -528,7 +529,7 @@ def testJdkHttpRedirect(): Unit \ { Assert, IO } =
 
 @Test
 def testJdkHttpCorsPreflightAndSimple(): Unit \ { Assert, IO } =
-    let routes = Web.Cors.apply(Web.Cors.defaultConfig(),
+    let routes = corsApply(corsDefaultConfig(),
         get("/cors", _ -> ok("cors")) :: Nil);
     let preHeaders =
         ("Origin", "https://example.com") ::
@@ -551,8 +552,8 @@ def testJdkHttpCorsPreflightAndSimple(): Unit \ { Assert, IO } =
             None)
     );
     assertEq(expected = 404, missCode);
-    let restricted = Web.Cors.apply(
-        Web.Cors.withAllowOrigins("https://ok.example" :: Nil, Web.Cors.defaultConfig()),
+    let restricted = corsApply(
+        corsWithAllowOrigins("https://ok.example" :: Nil, corsDefaultConfig()),
         get("/cors", _ -> ok("cors")) :: Nil);
     let (denyCode, _, _) = withTestServer(restricted, port ->
         rawRequest(port, "OPTIONS", "/cors",
