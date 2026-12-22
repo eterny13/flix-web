@@ -10,7 +10,8 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FLIX_JAR="${FLIX_JAR:-/tmp/flix-web-ci/flix.jar}"
 PORT="${PORT:-8080}"
-WORK="/tmp/flix-web-integration"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/flix-web-integration.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
 BASE="http://localhost:$PORT"
 
 if [ ! -f "$FLIX_JAR" ]; then
@@ -20,11 +21,10 @@ if [ ! -f "$FLIX_JAR" ]; then
 fi
 
 echo "=== Assembling integration project in $WORK ==="
-rm -rf "$WORK"
 mkdir -p "$WORK/src/Web" "$WORK/test" "$WORK/scripts"
 cp "$ROOT/packages/flix-web-core/src/Web.flix" "$WORK/src/"
 cp "$ROOT/packages/flix-web-core/src/Web/"*.flix "$WORK/src/Web/"
-cp "$ROOT/packages/flix-web-core/test/TestRouter.flix" "$WORK/test/"
+cp "$ROOT/packages/flix-web-core/test/"*.flix "$WORK/test/"
 cp "$ROOT/packages/flix-web-core/scripts/check-plain.sh" "$WORK/scripts/"
 cp "$ROOT/packages/flix-web-jdk/src/Main.flix" "$WORK/src/"
 cp "$ROOT/packages/flix-web-jdk/test/TestJdk.flix" "$WORK/test/"
@@ -38,7 +38,7 @@ done
 sed "s/serve(8080/serve($PORT/" "$WORK/src/Main.flix" > "$WORK/src/Main.flix.port" && mv "$WORK/src/Main.flix.port" "$WORK/src/Main.flix"
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
-version = "0.7.0"
+version = "0.0.0"
 flix = "0.81.0"
 EOF
 
@@ -54,7 +54,7 @@ bash scripts/check-plain.sh
 echo "=== server + curl ==="
 java -jar "$FLIX_JAR" run > server.log 2>&1 &
 SRV=$!
-trap 'kill $SRV 2>/dev/null || true' EXIT
+trap 'kill "$SRV" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 UP=0
 i=0
 while [ "$i" -lt 24 ]; do
@@ -77,11 +77,11 @@ check() {
     method="$1"; path="$2"; want="$3"; want_body="$4"; data="${5:-}"; ct="${6:-}"
     if [ -n "$ct" ]; then set -- -H "Content-Type: $ct"; else set --; fi
     if [ -n "$data" ]; then
-        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "$@" -d "$data" "$BASE$path")"
+        got="$(curl -s -o "$WORK/flix-web-body.txt" -w "%{http_code}" -X "$method" "$@" -d "$data" "$BASE$path")"
     else
-        got="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X "$method" "$@" "$BASE$path")"
+        got="$(curl -s -o "$WORK/flix-web-body.txt" -w "%{http_code}" -X "$method" "$@" "$BASE$path")"
     fi
-    body="$(cat /tmp/flix-web-body.txt)"
+    body="$(cat "$WORK/flix-web-body.txt")"
     if [ "$got" != "$want" ]; then
         echo "FAIL: $method $path -> $got (expected $want)" >&2
         exit 1
@@ -107,9 +107,9 @@ check POST /users 201 "Created: alice" "alice"
 check POST /users 201 "Created: アリス" "アリス"
 
 echo "=== JSON echo + response headers ==="
-echo_code="$(curl -s -o /tmp/flix-web-json-body.txt -D /tmp/flix-web-json-headers.txt -w "%{http_code}" -X POST -H 'Content-Type: application/json' -d '{"name":"alice"}' $BASE/echo)"
-echo_body="$(cat /tmp/flix-web-json-body.txt)"
-echo_content_type="$(awk '/^[Cc]ontent-[Tt]ype:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-json-headers.txt)"
+echo_code="$(curl -s -o "$WORK/flix-web-json-body.txt" -D "$WORK/flix-web-json-headers.txt" -w "%{http_code}" -X POST -H 'Content-Type: application/json' -d '{"name":"alice"}' $BASE/echo)"
+echo_body="$(cat "$WORK/flix-web-json-body.txt")"
+echo_content_type="$(awk '/^[Cc]ontent-[Tt]ype:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$WORK/flix-web-json-headers.txt")"
 if [ "$echo_code" != "200" ] || [ "$echo_body" != '{"name":"alice"}' ]; then
     echo "FAIL: POST /echo -> $echo_code, Content-Type '$echo_content_type', body '$echo_body'" >&2
     exit 1
@@ -200,17 +200,17 @@ want_hdr GET /static/missing.html X-Content-Type-Options nosniff
 # Traversal attempts must never read files outside static/ (curl would
 # normally normalize "/../", so send the path as-is).
 for evil in "/static/../flix.toml" "/static/..%2fflix.toml" "/static/%2e%2e/flix.toml" "/static/%2e%2e%2fflix.toml" "/static/docs/../../flix.toml"; do
-    code="$(curl --path-as-is -s -o /tmp/flix-web-body.txt -w "%{http_code}" "$BASE$evil")"
+    code="$(curl --path-as-is -s -o "$WORK/flix-web-body.txt" -w "%{http_code}" "$BASE$evil")"
     if [ "$code" != "404" ]; then
-        echo "FAIL: traversal $evil -> $code '$(cat /tmp/flix-web-body.txt)' (expected 404)" >&2
+        echo "FAIL: traversal $evil -> $code '$(cat "$WORK/flix-web-body.txt")' (expected 404)" >&2
         exit 1
     fi
     echo "OK: traversal $evil -> 404"
 done
 
 # Binary files are served byte-for-byte, not through a UTF-8 round trip.
-curl -s -o /tmp/flix-web-pixel.png "$BASE/static/img/pixel.png"
-if cmp -s /tmp/flix-web-pixel.png "$WORK/static/img/pixel.png"; then
+curl -s -o "$WORK/flix-web-pixel.png" "$BASE/static/img/pixel.png"
+if cmp -s "$WORK/flix-web-pixel.png" "$WORK/static/img/pixel.png"; then
     echo "OK: GET /static/img/pixel.png bytes match static/img/pixel.png"
 else
     echo "FAIL: GET /static/img/pixel.png bytes differ from static/img/pixel.png" >&2
@@ -219,33 +219,33 @@ fi
 
 echo "=== static ETag, conditional GET, ranges ==="
 want_hdr GET /static/hello.txt Accept-Ranges bytes
-curl -s -D /tmp/flix-web-static-headers.txt -o /dev/null "$BASE/static/hello.txt"
-etag="$(awk '/^[Ee][Tt]ag:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-static-headers.txt)"
+curl -s -D "$WORK/flix-web-static-headers.txt" -o /dev/null "$BASE/static/hello.txt"
+etag="$(awk '/^[Ee][Tt]ag:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$WORK/flix-web-static-headers.txt")"
 case "$etag" in
     \"*\") echo "OK: GET /static/hello.txt ETag: $etag" ;;
     *) echo "FAIL: GET /static/hello.txt ETag '$etag'" >&2; exit 1 ;;
 esac
-rm -f /tmp/flix-web-304-body.txt
-code304="$(curl -s -o /tmp/flix-web-304-body.txt -w "%{http_code}" -H "If-None-Match: $etag" "$BASE/static/hello.txt")"
-if [ "$code304" != "304" ] || [ -s /tmp/flix-web-304-body.txt ]; then
-    echo "FAIL: conditional GET /static/hello.txt -> $code304 body '$(cat /tmp/flix-web-304-body.txt 2>/dev/null || true)' (expected 304 with empty body)" >&2
+rm -f "$WORK/flix-web-304-body.txt"
+code304="$(curl -s -o "$WORK/flix-web-304-body.txt" -w "%{http_code}" -H "If-None-Match: $etag" "$BASE/static/hello.txt")"
+if [ "$code304" != "304" ] || [ -s "$WORK/flix-web-304-body.txt" ]; then
+    echo "FAIL: conditional GET /static/hello.txt -> $code304 body '$(cat "$WORK/flix-web-304-body.txt" 2>/dev/null || true)' (expected 304 with empty body)" >&2
     exit 1
 fi
 echo "OK: conditional GET /static/hello.txt -> 304"
 
 hello_len="$(wc -c < "$WORK/static/hello.txt" | tr -d ' ')"
-range_code="$(curl -s -D /tmp/flix-web-range-headers.txt -o /tmp/flix-web-range-body.txt -w "%{http_code}" -H 'Range: bytes=0-4' "$BASE/static/hello.txt")"
-range_body="$(cat /tmp/flix-web-range-body.txt)"
-range_cr="$(awk '/^[Cc]ontent-[Rr]ange:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-range-headers.txt)"
+range_code="$(curl -s -D "$WORK/flix-web-range-headers.txt" -o "$WORK/flix-web-range-body.txt" -w "%{http_code}" -H 'Range: bytes=0-4' "$BASE/static/hello.txt")"
+range_body="$(cat "$WORK/flix-web-range-body.txt")"
+range_cr="$(awk '/^[Cc]ontent-[Rr]ange:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$WORK/flix-web-range-headers.txt")"
 if [ "$range_code" != "206" ] || [ "$range_body" != "Hello" ] || [ "$range_cr" != "bytes 0-4/$hello_len" ]; then
     echo "FAIL: range GET /static/hello.txt -> $range_code body '$range_body' Content-Range '$range_cr' (expected 206 Hello bytes 0-4/$hello_len)" >&2
     exit 1
 fi
 echo "OK: range GET /static/hello.txt -> 206 $range_body ($range_cr)"
-unsat_code="$(curl -s -D /tmp/flix-web-range-headers.txt -o /tmp/flix-web-body.txt -w "%{http_code}" -H 'Range: bytes=999-' "$BASE/static/hello.txt")"
-unsat_cr="$(awk '/^[Cc]ontent-[Rr]ange:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' /tmp/flix-web-range-headers.txt)"
-if [ "$unsat_code" != "416" ] || [ "$unsat_cr" != "bytes */$hello_len" ] || ! grep -Fq 'range not satisfiable' /tmp/flix-web-body.txt; then
-    echo "FAIL: unsatisfiable range GET /static/hello.txt -> $unsat_code Content-Range '$unsat_cr' body '$(cat /tmp/flix-web-body.txt)'" >&2
+unsat_code="$(curl -s -D "$WORK/flix-web-range-headers.txt" -o "$WORK/flix-web-body.txt" -w "%{http_code}" -H 'Range: bytes=999-' "$BASE/static/hello.txt")"
+unsat_cr="$(awk '/^[Cc]ontent-[Rr]ange:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$WORK/flix-web-range-headers.txt")"
+if [ "$unsat_code" != "416" ] || [ "$unsat_cr" != "bytes */$hello_len" ] || ! grep -Fq 'range not satisfiable' "$WORK/flix-web-body.txt"; then
+    echo "FAIL: unsatisfiable range GET /static/hello.txt -> $unsat_code Content-Range '$unsat_cr' body '$(cat "$WORK/flix-web-body.txt")'" >&2
     exit 1
 fi
 echo "OK: unsatisfiable range GET /static/hello.txt -> 416"
@@ -256,17 +256,17 @@ check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}' 
 check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}'
 
 echo "=== body size limit (413) ==="
-head -c 1100000 /dev/zero | tr '\0' 'a' > /tmp/flix-web-big.txt
-big_code="$(curl -s -o /tmp/flix-web-body.txt -w "%{http_code}" -X POST -H 'Content-Type: application/json' --data-binary @/tmp/flix-web-big.txt $BASE/echo)"
-if [ "$big_code" != "413" ] || ! grep -Fq 'payload too large' /tmp/flix-web-body.txt; then
-    echo "FAIL: POST /echo with 1.1MB body -> $big_code '$(cat /tmp/flix-web-body.txt)' (expected 413)" >&2
+head -c 1100000 /dev/zero | tr '\0' 'a' > "$WORK/flix-web-big.txt"
+big_code="$(curl -s -o "$WORK/flix-web-body.txt" -w "%{http_code}" -X POST -H 'Content-Type: application/json' --data-binary @"$WORK/flix-web-big.txt" $BASE/echo)"
+if [ "$big_code" != "413" ] || ! grep -Fq 'payload too large' "$WORK/flix-web-body.txt"; then
+    echo "FAIL: POST /echo with 1.1MB body -> $big_code '$(cat "$WORK/flix-web-body.txt")' (expected 413)" >&2
     exit 1
 fi
-echo "OK: POST /echo with 1.1MB body -> 413 $(cat /tmp/flix-web-body.txt)"
+echo "OK: POST /echo with 1.1MB body -> 413 $(cat "$WORK/flix-web-body.txt")"
 
 kill $SRV 2>/dev/null || true
 wait $SRV 2>/dev/null || true
-trap - EXIT
+trap 'rm -rf "$WORK"' EXIT
 
 for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "DELETE /users/7 -> 204" "PUT /users/7 -> 200" "GET / -> 200" "HEAD / -> 200" "GET /redirect -> 302" "POST /form -> 200" "GET /set-cookie -> 200" "GET /static/index.html -> 200" "GET /static/hello.txt -> 200" "GET /static/hello.txt -> 206" "GET /static/hello.txt -> 304" "GET /static/hello.txt -> 416" "GET /static/missing.html -> 404"; do
     if grep -Fq "$expected_log" server.log; then

@@ -33,13 +33,37 @@ use core::Web.App.app
 def main(): Unit \ IO = serve(8080, app())
 ```
 
+## Route groups
+
+Since core 0.8.0, `group(prefix, routes)` adds a common path prefix without
+changing the order, methods, or handlers of its routes. A child pattern of `/`
+matches the prefix itself, and groups can be nested.
+
+```flix
+use core::Web.Route.{Route, get, group}
+use core::Web.Middleware.{wrapRoutes, withResponseHeader}
+
+def apiRoutes(): List[Route] =
+    group("/api/v1", wrapRoutes(withResponseHeader("X-Api-Version", "1"),
+        get("/", _ -> core::Web.Response.ok("API v1")) ::
+        get("/health", _ -> core::Web.Response.ok("ok")) ::
+        Nil))
+```
+
+Pass the resulting list to `router`, or to the adapter of your choice using
+the same core version. The example handles `GET /api/v1` and
+`GET /api/v1/health`. Scoped middleware runs for matched handlers, not for
+404/405 responses produced by the router. Use distinct names for captured path
+parameters across prefix and child. `patch` and `options` create explicit
+routes and do not add automatic OPTIONS handling.
+
 ## Running it
 
 Prerequisites: Java 21+ and `flix.jar` (v0.81.0). `flix.jar` is not included in the repository. `scripts/ci-local.sh` (at the repository root) downloads it.
 
 ```sh
 java -jar flix.jar check
-java -jar flix.jar test        # 113 tests
+java -jar flix.jar test
 bash scripts/check-plain.sh
 java -jar flix.jar build-pkg   # produces artifact/package.fpkg
 ```

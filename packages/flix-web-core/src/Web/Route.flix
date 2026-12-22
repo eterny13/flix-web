@@ -41,6 +41,25 @@ pub mod Web.Route {
     pub def delete(pattern: String, h: Handler): Route =
         mk(Web.Method.Delete, pattern, h)
 
+    /// Builds a PATCH route.
+    pub def patch(pattern: String, h: Handler): Route =
+        mk(Web.Method.Patch, pattern, h)
+
+    /// Builds an explicit OPTIONS route.
+    pub def options(pattern: String, h: Handler): Route =
+        mk(Web.Method.Options, pattern, h)
+
+    /// Mounts a list of routes under a common path prefix, preserving order,
+    /// methods, and handlers. The prefix uses the same segment syntax as a route:
+    /// named parameters are captured, and "*" is special only as the final
+    /// segment of the combined pattern. Use "/" as the child's pattern to
+    /// match the prefix itself. Extra slashes are ignored, as in matchPattern.
+    pub def group(prefix: String, routes: List[Route]): List[Route] =
+        let base = segments(prefix);
+        List.map(r ->
+            let path = "/" + List.join("/", List.append(base, segments(pattern(r))));
+            mk(method(r), path, handlerFn(r)), routes)
+
     /// Returns the method of the route `r`.
     pub def method(r: Route): Method = match r {
         case Route(x) => x#method

@@ -4,7 +4,7 @@ pub mod Web.App {
     use Web.Method.{Get, Post}
     use Web.Request.Request
     use Web.Response.Response
-    use Web.Route.{Route, Handler, get, post, put, delete, router}
+    use Web.Route.{Route, Handler, get, post, put, delete, group, router}
     use Web.Middleware.{wrapRoutes, withResponseHeader, requireJson}
     use Util.Json.{Json, JNumber}
     use Util.Json.ToJson
@@ -60,45 +60,51 @@ pub mod Web.App {
     /// The routes before middleware is applied, with GET /static/*
     /// served from `files`.
     pub def routesWith(files: Web.StaticFile.StaticFiles): List[Route] =
-        get("/", _ -> Response.ok("Hello, Flix!")) ::
-        get("/health", _ -> Response.jsonOf(JObject(Map.singleton("status", JString("ok"))))) ::
-        get("/redirect", _ -> Response.found("/")) ::
-        get("/set-cookie", _ -> Response.withCookie("session", "demo", Response.ok("Cookie set"))) ::
-        get("/cookie", req ->
-            match Request.cookie("session", req) {
-                case Some(v) => Response.ok("Cookie: ${v}")
-                case None => Response.ok("Cookie: (none)")
-            }) ::
-        post("/form", req ->
-            match Request.formDecodeStrict(req) {
-                case Ok(ps) => Response.jsonOf(JObject(Map.map(v -> JString(v), ps)))
-                case Err(res) => res
-            }) ::
-        post("/echo", req ->
-            match Request.jsonBody(req) {
-                case Ok(json) => Response.jsonOf(json)
-                case Err(_) => Response.mk(400, "text/plain; charset=utf-8", "Bad Request")
-            }) ::
-        get("/users/{id}", req ->
-            match Request.param("id", req) {
-                case Some(id) => Response.ok("User ${id}")
-                case None => Response.notFound()
-            }) ::
-        get("/search", req ->
-            match Request.queryParam("q", req) {
-                case Some(q) => Response.ok("Search: ${q}")
-                case None => Response.ok("Search: (empty)")
-            }) ::
-        put("/users/{id}", jsonOnly(updateUser)) ::
-        delete("/users/{id}", deleteUser) ::
-        post("/users", req -> Response.created("Created: ${Request.body(req)}")) ::
-        post("/users-json", req ->
-            match (Request.jsonDecodeStrict(req): Result[Response, User]) {
-                case Ok(u) => Response.createdJsonOfValue(u)
-                case Err(res) => res
-            }) ::
-        get("/static/*", Web.StaticFile.fileHandler(files)) ::
-        Nil
+        let userRoutes = group("/users",
+            get("/{id}", req ->
+                match Request.param("id", req) {
+                    case Some(id) => Response.ok("User ${id}")
+                    case None => Response.notFound()
+                }) ::
+            put("/{id}", jsonOnly(updateUser)) ::
+            delete("/{id}", deleteUser) ::
+            post("/", req -> Response.created("Created: ${Request.body(req)}")) ::
+            Nil);
+        let base =
+            get("/", _ -> Response.ok("Hello, Flix!")) ::
+            get("/health", _ -> Response.jsonOf(JObject(Map.singleton("status", JString("ok"))))) ::
+            get("/redirect", _ -> Response.found("/")) ::
+            get("/set-cookie", _ -> Response.withCookie("session", "demo", Response.ok("Cookie set"))) ::
+            get("/cookie", req ->
+                match Request.cookie("session", req) {
+                    case Some(v) => Response.ok("Cookie: ${v}")
+                    case None => Response.ok("Cookie: (none)")
+                }) ::
+            post("/form", req ->
+                match Request.formDecodeStrict(req) {
+                    case Ok(ps) => Response.jsonOf(JObject(Map.map(v -> JString(v), ps)))
+                    case Err(res) => res
+                }) ::
+            post("/echo", req ->
+                match Request.jsonBody(req) {
+                    case Ok(json) => Response.jsonOf(json)
+                    case Err(_) => Response.mk(400, "text/plain; charset=utf-8", "Bad Request")
+                }) ::
+            get("/search", req ->
+                match Request.queryParam("q", req) {
+                    case Some(q) => Response.ok("Search: ${q}")
+                    case None => Response.ok("Search: (empty)")
+                }) ::
+            Nil;
+        let tail =
+            post("/users-json", req ->
+                match (Request.jsonDecodeStrict(req): Result[Response, User]) {
+                    case Ok(u) => Response.createdJsonOfValue(u)
+                    case Err(res) => res
+                }) ::
+            get("/static/*", Web.StaticFile.fileHandler(files)) ::
+            Nil;
+        List.append(base, List.append(userRoutes, tail))
 
     /// Handles one request through the demo route table.
     pub def handle(req: Request): Response =

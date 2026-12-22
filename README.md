@@ -23,7 +23,7 @@ flix-web/
     flix-web-core/             # public package 1
       flix.toml
       src/Web.flix, src/Web/{Method,Request,Response,Route,Middleware,Cookie,Cors,StaticFile,User,App}.flix
-      test/TestRouter.flix     # 113 tests
+      test/                    # router and route-group tests
       scripts/check-plain.sh
     flix-web-jdk/              # public package 2
       flix.toml                # declares the GitHub dependency on core
@@ -48,6 +48,18 @@ GitHub Actions (`.github/workflows/ci.yml`) has 3 jobs.
 - `core` — the core's `check` / `test` / `check-plain` / `build-pkg`. Saves `package.fpkg` as an artifact.
 - `integration` — assembles core + adapter with `scripts/build-integration.sh` and runs `check` / `test` / server startup + curl checks, including JSON echo, malformed JSON, redirects, cookies, form bodies, HEAD, static files (content types, ETag/304, ranges, traversal, byte-exact PNG). This is a real behavior check that passes even before core is published.
 - `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.7.0 from GitHub.
+
+## Next version: core 0.8.0
+
+This release prioritizes route composition: mount a feature under a common path
+such as `/api/v1`, nest groups, and apply existing middleware to just those
+routes. It also adds `patch` and `options` builders alongside `get` and `post`.
+Existing routes and HTTP behavior are unchanged. See the
+[route group example](packages/flix-web-core/README.md#route-groups).
+
+Adapter configuration and other larger additions (such as multipart or
+streaming) are out of scope. JDK remains at 0.6.0 and its standalone CI still
+uses the published core 0.7.0; the integration job uses the new core sources.
 
 ## Publishing
 
