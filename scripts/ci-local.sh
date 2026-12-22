@@ -31,4 +31,7 @@ java -jar "$FLIX_JAR" check
 java -jar "$FLIX_JAR" test
 echo "jdk: OK"
 
+echo "=== job: consumer ==="
+FLIX_JAR="$FLIX_JAR" bash "$ROOT/scripts/build-consumer.sh"
+
 echo "=== ci-local: DONE ==="
