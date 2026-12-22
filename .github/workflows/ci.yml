@@ -67,3 +67,17 @@ jobs:
       - name: flix test
         working-directory: packages/flix-web-jdk
         run: java -jar /tmp/flix.jar test
+
+  consumer:
+    name: consumer (mounted candidate packages)
+    runs-on: ubuntu-latest
+    needs: core
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Run mounted consumer smoke test
+        run: bash scripts/build-consumer.sh
