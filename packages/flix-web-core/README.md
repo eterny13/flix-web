@@ -21,16 +21,26 @@ This package is built as `plain` (the dependency declaration in `flix-web-jdk` s
 
 ## Usage (from a dependent package)
 
+After core 0.8.0 is published, add this dependency. The route-group example
+below requires 0.8.0. The standalone JDK adapter 0.6.0 still resolves core
+0.7.0 when built on its own. An application using the new API must declare
+core 0.8.0 explicitly.
+
 ```toml
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.7.0", mount = "core", security = "plain" }
+"github:eterny13/flix-web-core" = { version = "0.8.0", mount = "core", security = "plain" }
 ```
 
 ```flix
-use core::Web.Route.{Route, router}
 use core::Web.App.app
+use core::Web.Method.Get
+use core::Web.Request.mk
+use core::Web.Response.Response
+use core::Web.Route.router
 
-def main(): Unit \ IO = serve(8080, app())
+def demoResponse(): Response =
+    let req = mk(Get, "/health", Map.empty(), "");
+    router(app(), req)
 ```
 
 ## Route groups
@@ -41,12 +51,13 @@ matches the prefix itself, and groups can be nested.
 
 ```flix
 use core::Web.Route.{Route, get, group}
+use core::Web.Response.ok
 use core::Web.Middleware.{wrapRoutes, withResponseHeader}
 
 def apiRoutes(): List[Route] =
     group("/api/v1", wrapRoutes(withResponseHeader("X-Api-Version", "1"),
-        get("/", _ -> core::Web.Response.ok("API v1")) ::
-        get("/health", _ -> core::Web.Response.ok("ok")) ::
+        get("/", _ -> ok("API v1")) ::
+        get("/health", _ -> ok("ok")) ::
         Nil))
 ```
 
