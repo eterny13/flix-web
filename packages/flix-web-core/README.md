@@ -12,7 +12,7 @@ The core of a thin, Ktor-style web library for Flix. It contains only pure routi
 - `Web.Middleware` — pure `Handler -> Handler` wrappers: `identity` / `compose` / `chain` (first is outermost) / `mapRequest` / `mapResponse` / `withResponseHeader` / `requireJson` (415 for POST/PUT/PATCH that are not JSON) / `wrapRoutes`. Route middleware wraps handlers only, so router-made 404/405 responses do not pass through it. Logging is not here (it needs IO); the adapter logs.
 - `Web.Cors` — `CorsConfig` with `defaultConfig` and builders (`withAllowOrigins` / `withAllowMethods` / `withAllowHeaders` / `withExposeHeaders` / `withAllowCredentials` / `withMaxAge` / `withoutMaxAge`). `middleware` adds CORS headers for allowed origins, answers preflight requests with 204 (or 403 when origin, method, or headers are rejected), and passes requests without `Origin` through unchanged. `apply` wraps routes and generates per-pattern OPTIONS routes without introducing a catch-all, so unknown paths still 404.
 - `Web.Request` also has `paramInt32` (path parameter as `Int32`) and `requireInt32Param` (ready-made 400 on failure).
-- `Web.StaticFile` — pure static-file support: `safeRelativePath` (percent-decodes and rejects `..`, absolute paths, drive letters, backslashes and NUL), `contentType` (extension -> `Content-Type`, e.g. `.html` / `.css` / `.js` / `.png`, with a charset on text types), `extension`, and an in-memory `StaticFiles` table (`file` / `lookup` / `response` / `conditionalResponse` / `fileHandler`). Each file gets a deterministic strong `etag`; `conditionalResponse` handles `If-None-Match` -> 304 (including weak and list forms) and single byte ranges (`Range: bytes=start-end`, `start-`, `-suffix`) -> 206 with `Content-Range`, or 416 with `bytes */total` when unsatisfiable, plus `Accept-Ranges: bytes`. Reading the disk is the adapter's job; `fileHandler` serves `GET /static/*` from the table and answers 404 for missing or unsafe paths.
+- `Web.StaticFile` — pure static-file support: `safeRelativePath` (percent-decodes and rejects `..`, absolute paths, drive letters, backslashes and NUL), `contentType` (extension -> `Content-Type`, e.g. `.html` / `.css` / `.js` / `.png`, with a charset on text types), `extension`, and an in-memory `StaticFiles` table (`file` / `lookup` / `response` / `conditionalResponse` / `fileHandler`). Each file gets a deterministic strong `etag`; `conditionalResponse` handles `If-None-Match` -> 304 (including weak and list forms) and single byte ranges on GET (`Range: bytes=start-end`, `start-`, `-suffix`) -> 206 with `Content-Range`, or 416 with `bytes */total` when unsatisfiable, plus `Accept-Ranges: bytes`. HEAD ignores Range while still supporting conditional ETag responses. Reading the disk is the adapter's job; `fileHandler` serves `GET /static/*` from the table and answers 404 for missing or unsafe paths.
 - `Web.App` — the demo route table. `GET /`, JSON `GET /health`, `GET /users/{id}`, `GET /search?q=...`, `POST /users` (201), JSON `POST /echo` (400 for malformed JSON), typed JSON `POST /users-json` (201; 400 for bad JSON; 415 unless `Content-Type` is JSON), `PUT /users/{id}` (JSON body, integer id; 200 echo, 400, or 415), `DELETE /users/{id}` (204), `GET /redirect`, `GET /set-cookie`, `GET /cookie`, `POST /form` (415 unless form-encoded), and `GET /static/*` (404 unless `appWith` was given files). Every demo response carries `X-Content-Type-Options: nosniff` through a middleware.
 
 ## Security
@@ -21,14 +21,14 @@ This package is built as `plain` (the dependency declaration in `flix-web-jdk` s
 
 ## Usage (from a dependent package)
 
-After core 0.8.0 is published, add this dependency. The route-group example
-below requires 0.8.0. The standalone JDK adapter 0.6.0 still resolves core
-0.7.0 when built on its own. An application using the new API must declare
-core 0.8.0 explicitly.
+For this version, add the following dependency after core 0.8.1 is released.
+The route-group example below requires core 0.8.0 or later. The published JDK
+adapter 0.6.1 resolves core 0.7.0 when built on its own; an application using
+the route-group API needs an explicit dependency on core 0.8.0 or later.
 
 ```toml
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.8.0", mount = "core", security = "plain" }
+"github:eterny13/flix-web-core" = { version = "0.8.1", mount = "core", security = "plain" }
 ```
 
 ```flix
