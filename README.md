@@ -28,7 +28,7 @@ flix-web/
     flix-web-jdk/              # public package 2
       flix.toml                # declares the GitHub dependency on core
       src/Main.flix
-      test/TestJdk.flix        # 41 tests
+      test/TestJdk.flix        # 44 tests
 ```
 
 The spec lives at `~/workspace/goals/flix-web-application-library/files/flix-web-spec.md` (working notes outside this repository). It is planned to move to `docs/spec.md` when published.
@@ -49,7 +49,7 @@ GitHub Actions (`.github/workflows/ci.yml`) has 3 jobs.
 - `integration` — assembles core + adapter with `scripts/build-integration.sh` and runs `check` / `test` / server startup + curl checks, including JSON echo, malformed JSON, redirects, cookies, form bodies, HEAD, static files (content types, ETag/304, ranges, traversal, byte-exact PNG). This is a real behavior check that passes even before core is published.
 - `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.7.0 from GitHub.
 
-## Next version: core 0.8.0
+## Released: core 0.8.0 and JDK 0.6.1
 
 This release prioritizes route composition: mount a feature under a common path
 such as `/api/v1`, nest groups, and apply existing middleware to just those
@@ -57,15 +57,16 @@ routes. It also adds `patch` and `options` builders alongside `get` and `post`.
 Existing routes and HTTP behavior are unchanged. See the
 [route group example](packages/flix-web-core/README.md#route-groups).
 
-Adapter configuration and other larger additions (such as multipart or
-streaming) are out of scope. JDK remains at 0.6.0 and its standalone CI still
-uses the published core 0.7.0; the integration job uses the new core sources.
+JDK 0.6.1 fixes query values containing literal question marks, preserving
+subsequent values and parameters. Standalone JDK CI still uses the published
+core 0.7.0; integration uses the new core sources. Adapter configuration,
+multipart and streaming remain outside this release.
 
 ## Publishing
 
 Flix dependencies only support packages published on GitHub; there are no local-path dependencies. The standalone `flix-web-core` and `flix-web-jdk` repositories were created and their v0.2.0 packages published on 2026-12-03.
 
-Core v0.7.0 and JDK v0.6.0 are released (web essentials: cookies, form bodies, redirect/error helpers, HEAD fallback, CORS, static ETag/conditional GET and byte ranges). The adapter's standalone `flix check`/`test` resolve the released core v0.7.0 from GitHub. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
+Core [v0.8.0](https://github.com/eterny13/flix-web-core/releases/tag/v0.8.0) and JDK [v0.6.1](https://github.com/eterny13/flix-web-jdk/releases/tag/v0.6.1) are released. The adapter's standalone `flix check`/`test` resolve the released core v0.7.0 from GitHub. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
 
 ## Demo
 
