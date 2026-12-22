@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Test release preflight
+        run: sh scripts/test-release-preflight.sh
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
