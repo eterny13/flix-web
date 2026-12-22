@@ -981,3 +981,35 @@ def testStaticHeadFallsBackToGet(): Unit \ Assert =
     let res = router(appWith(demoFiles()), req(Web.Method.Head, "/static/secret.txt"));
     assertEq(expected = 200, status(res));
     assertEq(expected = Some(textBytes("secret")), bodyBytes(res))
+
+@Test
+def testStaticHeadIgnoresSatisfiableRange(): Unit \ Assert =
+    let files = demoFiles();
+    let tag = Web.StaticFile.etag(textFile("text/plain; charset=utf-8", "secret"));
+    let r = withHeaders(Map.singleton("Range", "bytes=0-2" :: Nil), req(Web.Method.Head, "/static/secret.txt"));
+    let res = router(appWith(files), r);
+    assertEq(expected = 200, status(res));
+    assertEq(expected = Some(textBytes("secret")), bodyBytes(res));
+    assertEq(expected = None, Web.Response.header("Content-Range", res));
+    assertEq(expected = Some("bytes"), Web.Response.header("Accept-Ranges", res));
+    assertEq(expected = Some(tag), Web.Response.header("ETag", res))
+
+@Test
+def testStaticHeadIgnoresUnsatisfiableRange(): Unit \ Assert =
+    let r = withHeaders(Map.singleton("Range", "bytes=9-" :: Nil), req(Web.Method.Head, "/static/secret.txt"));
+    let res = router(appWith(demoFiles()), r);
+    assertEq(expected = 200, status(res));
+    assertEq(expected = Some(textBytes("secret")), bodyBytes(res));
+    assertEq(expected = None, Web.Response.header("Content-Range", res))
+
+@Test
+def testStaticHeadConditionalStillReturns304WithRange(): Unit \ Assert =
+    let tag = Web.StaticFile.etag(textFile("text/plain; charset=utf-8", "secret"));
+    let r = withHeaders(Map.insert("Range", "bytes=0-1" :: Nil,
+        Map.insert("If-None-Match", tag :: Nil, Map.empty())), req(Web.Method.Head, "/static/secret.txt"));
+    let res = router(appWith(demoFiles()), r);
+    assertEq(expected = 304, status(res));
+    assertEq(expected = "", body(res));
+    assertEq(expected = None, bodyBytes(res));
+    assertEq(expected = None, Web.Response.header("Content-Range", res));
+    assertEq(expected = Some(tag), Web.Response.header("ETag", res))

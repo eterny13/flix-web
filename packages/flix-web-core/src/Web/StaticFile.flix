@@ -167,11 +167,12 @@ pub mod Web.StaticFile {
     /// support:
     ///
     /// - If-None-Match matching the file ETag gives 304 (no body).
-    /// - A valid single "bytes=start-end", "bytes=start-", or
+    /// - On GET, a valid single "bytes=start-end", "bytes=start-", or
     ///   "bytes=-suffix" Range gives 206 with the requested slice and
     ///   Content-Range. An unsatisfiable range gives 416 with
     ///   "Content-Range: bytes * /total". Malformed or multi-range
     ///   headers are ignored and get the full 200 response.
+    /// - Range is ignored for HEAD and other methods.
     /// - Otherwise the full 200 response is returned.
     pub def conditionalResponse(req: Request, rawPath: String, files: StaticFiles): Response =
         match lookup(rawPath, files) {
@@ -196,23 +197,27 @@ pub mod Web.StaticFile {
             Response.withHeader("Accept-Ranges", "bytes",
                 Response.binary(fileContentType(f), fileBody(f))))
 
-    /// Applies a Range header to `f`, falling back to the full response.
+    /// Applies a Range header to a GET request, falling back to the full response.
+    /// RFC 9110 section 14.2 defines Range only for GET.
     def rangeOrFull(req: Request, f: StaticFile): Response =
-        let total = List.length(fileBody(f));
-        match classifyRange(Web.Request.header("Range", req), total) {
-            case RangeOutcome.PartialRange(s, e) =>
-                let part = List.slice(start = s, end = e + 1, fileBody(f));
-                let res1 = Response.binaryWithStatus(206, fileContentType(f), part);
-                let res2 = Response.withHeader("Content-Range", "bytes ${s}-${e}/${total}", res1);
-                let res3 = Response.withHeader("Accept-Ranges", "bytes", res2);
-                Response.withHeader("ETag", etag(f), res3)
-            case RangeOutcome.UnsatisfiableRange =>
-                let res1 = Response.errorJson(416, "range not satisfiable");
-                let res2 = Response.withHeader("Content-Range", "bytes */${total}", res1);
-                let res3 = Response.withHeader("Accept-Ranges", "bytes", res2);
-                Response.withHeader("ETag", etag(f), res3)
-            case _ => fullResponse(f)
-        }
+        if (not Web.Method.eq(Web.Request.method(req), Web.Method.Get))
+            fullResponse(f)
+        else
+            let total = List.length(fileBody(f));
+            match classifyRange(Web.Request.header("Range", req), total) {
+                case RangeOutcome.PartialRange(s, e) =>
+                    let part = List.slice(start = s, end = e + 1, fileBody(f));
+                    let res1 = Response.binaryWithStatus(206, fileContentType(f), part);
+                    let res2 = Response.withHeader("Content-Range", "bytes ${s}-${e}/${total}", res1);
+                    let res3 = Response.withHeader("Accept-Ranges", "bytes", res2);
+                    Response.withHeader("ETag", etag(f), res3)
+                case RangeOutcome.UnsatisfiableRange =>
+                    let res1 = Response.errorJson(416, "range not satisfiable");
+                    let res2 = Response.withHeader("Content-Range", "bytes */${total}", res1);
+                    let res3 = Response.withHeader("Accept-Ranges", "bytes", res2);
+                    Response.withHeader("ETag", etag(f), res3)
+                case _ => fullResponse(f)
+            }
 
     /// Parses a single-range `Range` header value against `total` bytes.
     /// Returns the inclusive (start, end) pair, or None when the header

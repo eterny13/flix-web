@@ -250,6 +250,17 @@ if [ "$unsat_code" != "416" ] || [ "$unsat_cr" != "bytes */$hello_len" ] || ! gr
 fi
 echo "OK: unsatisfiable range GET /static/hello.txt -> 416"
 
+echo "=== HEAD ignores Range ==="
+for range in "bytes=0-4" "bytes=999-"; do
+    code="$(curl -sS --head -D "$WORK/head-range-headers.txt" -o /dev/null -w "%{http_code}" -H "Range: $range" "$BASE/static/hello.txt")"
+    if [ "$code" != "200" ] || grep -qi '^Content-Range:' "$WORK/head-range-headers.txt"; then
+        echo "FAIL: HEAD with Range $range -> $code" >&2
+        cat "$WORK/head-range-headers.txt" >&2
+        exit 1
+    fi
+    echo "OK: HEAD with Range $range -> 200 without Content-Range"
+done
+
 echo "=== content type check (415) ==="
 check POST /users-json 415 "unsupported media type" '{"name":"alice","age":30}' text/plain
 # curl -d without -H sends application/x-www-form-urlencoded, which must be rejected too.
