@@ -2,7 +2,7 @@
 
 The JDK `HttpServer` adapter for `flix-web-core`. All Java interop is confined here. Routing decisions are made by the core (`router`).
 
-## 0.7.1 (next release)
+## 0.7.1 (unreleased)
 
 The HTTP adapter owns response framing. Responses use the exact UTF-8 or
 binary byte length; empty responses use zero-length framing instead of

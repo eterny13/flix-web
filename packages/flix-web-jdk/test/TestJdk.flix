@@ -91,26 +91,40 @@ def rawRequest(
         let allHeaders = ("Host", "127.0.0.1:${port}") :: ("Connection", "close") :: List.append(reqHeaders, bodyHeaders);
         let lines = List.map(match (k, v) -> "${k}: ${v}\r\n", allHeaders);
         let reqText = "${method} ${pathAndQuery} HTTP/1.1\r\n" + List.join("", lines) + "\r\n" + bodyStr;
-        parseRawResponse(rawWire(port, reqText))
+        match rawWire(port, reqText) {
+            case Some(raw) => parseRawResponse(raw)
+            case None => (-1, Map.empty(), "IOException")
+        }
     } catch {
         case _: IOException => (-1, Map.empty(), "IOException")
     }
 
 /// Read the complete response(s) for a request sequence ending with
-/// Connection: close, preserving exact wire framing.
-def rawWire(port: Int32, reqText: String): String \ IO =
-    let socket = new Socket("127.0.0.1", port);
-    socket.setSoTimeout(5000);
-    let out = socket.getOutputStream();
-    region rc {
-        let arr = Vector.toArray(rc, String.toBytes(reqText));
-        out.write(arr)
-    };
-    out.flush();
-    let input = socket.getInputStream();
-    let rawBytes = input.readAllBytes();
-    socket.close();
-    String.fromBytes(Array.toVector(rawBytes))
+/// Connection: close, preserving exact wire framing. A timeout or any
+/// socket I/O failure returns None so withTestServer can stop its server
+/// before the caller asserts. Close the socket on failure as well.
+def rawWire(port: Int32, reqText: String): Option[String] \ IO =
+    try {
+        let socket = new Socket("127.0.0.1", port);
+        let result = try {
+            socket.setSoTimeout(5000);
+            let out = socket.getOutputStream();
+            region rc {
+                let arr = Vector.toArray(rc, String.toBytes(reqText));
+                out.write(arr)
+            };
+            out.flush();
+            let input = socket.getInputStream();
+            let rawBytes = input.readAllBytes();
+            Some(String.fromBytes(Array.toVector(rawBytes)))
+        } catch {
+            case _: IOException => None
+        };
+        socket.close();
+        result
+    } catch {
+        case _: IOException => None
+    }
 
 def sendRequest(
     port: Int32,
@@ -733,10 +747,12 @@ def testJdkSuppliedLengthAcceptsOnlySingleAsciiDecimal(): Unit \ Assert =
 @Test
 def testJdkHttpHeadFramingOnPersistentConnection(): Unit \ { Assert, IO } =
     let routes = get("/text", _ -> withBadFraming(ok("日本語"))) :: Nil;
-    let raw = withTestServer(routes, port ->
+    let result = withTestServer(routes, port ->
         rawWire(port,
             "HEAD /text HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n" +
             "GET /text HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n"));
+    assertTrue(not Option.isEmpty(result));
+    let raw = Option.getWithDefault("", result);
     match String.splitOn(substr = "\r\n\r\n", raw) {
         case headHeaders :: getHeaders :: text :: Nil =>
             let (hcode, hhs, hbody) = parseRawResponse(headHeaders + "\r\n\r\n");
