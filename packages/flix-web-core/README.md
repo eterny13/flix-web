@@ -71,6 +71,8 @@ routes and do not add automatic OPTIONS handling.
 
 ## Typed query parameters
 
+Available in the upcoming core 0.9.0 release (not in core 0.8.1).
+
 Use `requireQueryParam` for a required string (empty strings are still
 present). For a required integer or boolean, use `requireInt32QueryParam`
 or `requireBoolQueryParam`. The `optionalInt32QueryParam` and
