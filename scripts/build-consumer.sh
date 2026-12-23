@@ -19,12 +19,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [ ! -f "$FLIX_JAR" ]; then
-    mkdir -p "$(dirname "$FLIX_JAR")"
-    curl -fsSL --retry 2 -o "$FLIX_JAR" \
-        https://github.com/flix/flix/releases/download/v0.81.0/flix.jar
-fi
-FLIX_JAR="$(cd "$(dirname "$FLIX_JAR")" && pwd)/$(basename "$FLIX_JAR")"
+FLIX_JAR="$(sh "$ROOT/scripts/resolve-flix-jar.sh" "$FLIX_JAR")"
 
 version_of() {
     sed -nE 's/^version[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' \
@@ -81,9 +76,9 @@ flix = "0.81.0"
 "github:eterny13/flix-web-jdk" = { version = "$JDK_VERSION", mount = "jdk", security = "unrestricted" }
 EOF
 cat > src/Main.flix <<'FLIX'
-use core::Web.Route.{Route, get, group}
-use core::Web.Response.ok
-use core::Web.Request.queryParam
+use core::Web.Route.{Route, get, post, group}
+use core::Web.Response.{ok, mk, binary, addHeader}
+use core::Web.Request.{queryParam, body}
 use jdk::serve
 use jdk::serveOn
 
@@ -92,7 +87,15 @@ def routes(): List[Route] =
         get("/health", _ -> ok("mounted-consumer-ready")) ::
         get("/query", req -> ok(
             Option.getWithDefault("", queryParam("q", req)) + "/" +
-            Option.getWithDefault("", queryParam("lang", req)))) :: Nil)
+            Option.getWithDefault("", queryParam("lang", req)))) ::
+        get("/utf8", _ -> ok("日本語")) ::
+        post("/echo", req -> ok(body(req))) ::
+        get("/binary", _ -> binary("application/octet-stream", 0i8 :: 127i8 :: -1i8 :: Nil)) ::
+        get("/headers", _ -> addHeader("Set-Cookie", "b=2", addHeader("Set-Cookie", "a=1", ok("cookies")))) ::
+        get("/empty", _ -> ok("")) ::
+        get("/no-content", _ -> mk(204, "text/plain", "must-not-leak")) ::
+        get("/reset-content", _ -> mk(205, "text/plain", "must-not-leak")) ::
+        get("/not-modified", _ -> mk(304, "text/plain", "must-not-leak")) :: Nil)
 
 // Compile against both documented entry points. Only the loopback/ephemeral
 // variant is run in the fixture so that CI cannot conflict with another app.
@@ -136,11 +139,16 @@ fi
 
 check() {
     method="$1"; path="$2"; want_status="$3"; want_body="$4"
+    shift 4
+    rm -f body.txt
     code="$(curl -sS --noproxy '*' --connect-timeout 2 --max-time 5 \
         -X "$method" -D headers.txt -o body.txt -w '%{http_code}' \
-        "http://127.0.0.1:$PORT$path")"
-    actual="$(cat body.txt)"
-    if [ "$code" != "$want_status" ] || [ "$actual" != "$want_body" ]; then
+        "$@" "http://127.0.0.1:$PORT$path")"
+    # curl may not create an output file for a response with no body.
+    test -f body.txt || : > body.txt
+    printf '%s' "$want_body" > expected.txt
+    if [ "$code" != "$want_status" ] || ! cmp -s body.txt expected.txt; then
+        actual="$(cat body.txt)"
         echo "FAIL: $method $path -> $code '$actual' (expected $want_status '$want_body')" >&2
         cat server.log >&2
         exit 1
@@ -167,5 +175,39 @@ if ! grep -qi '^Allow: GET, HEAD' headers.txt; then
 fi
 check GET '/api/query?q=what?next&lang=ja' 200 'what?next/ja'
 check GET '/api/query?q=a%26b%3Dc%3Fd&lang=ja' 200 'a&b=c?d/ja'
+
+# Real wire assertions through public mounted APIs; pure unit tests alone
+# cannot verify UTF-8 encoding, raw bytes or repeated HTTP header fields.
+check GET /api/utf8 200 '日本語'
+if ! tr -d '\r' < headers.txt | grep -qi '^Content-Length: 9$'; then
+    echo "FAIL: UTF-8 Content-Length must be the byte count (9)" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+check POST /api/echo 200 'アリス' --data-binary 'アリス'
+binary_code="$(curl -sS --noproxy '*' --connect-timeout 2 --max-time 5 \
+    -D headers.txt -o body.txt -w '%{http_code}' \
+    "http://127.0.0.1:$PORT/api/binary")"
+printf '\000\177\377' > expected.txt
+if [ "$binary_code" != 200 ] || ! cmp -s body.txt expected.txt ||
+    ! tr -d '\r' < headers.txt | grep -qi '^Content-Length: 3$' ||
+    ! tr -d '\r' < headers.txt | grep -qi '^Content-Type: application/octet-stream$'; then
+    echo "FAIL: binary bytes or headers differ" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+echo "OK: GET /api/binary -> 200 (exact bytes)"
+check GET /api/headers 200 cookies
+if [ "$(tr -d '\r' < headers.txt | grep -ci '^Set-Cookie: [ab]=[12]$')" != 2 ] ||
+    ! tr -d '\r' < headers.txt | grep -qi '^Set-Cookie: a=1$' ||
+    ! tr -d '\r' < headers.txt | grep -qi '^Set-Cookie: b=2$'; then
+    echo "FAIL: repeated Set-Cookie fields were lost or combined" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+check GET /api/empty 200 ''
+check GET /api/no-content 204 ''
+check GET /api/reset-content 205 ''
+check GET /api/not-modified 304 ''
 
 echo "=== mounted consumer: ALL OK ==="

@@ -7,12 +7,12 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FLIX_JAR="${FLIX_JAR:-/tmp/flix-web-ci/flix.jar}"
 
-if [ ! -f "$FLIX_JAR" ]; then
-    mkdir -p "$(dirname "$FLIX_JAR")"
-    echo "Downloading flix.jar 0.81.0 to $FLIX_JAR ..."
-    curl -L -o "$FLIX_JAR" "https://github.com/flix/flix/releases/download/v0.81.0/flix.jar"
-fi
+FLIX_JAR="$(sh "$ROOT/scripts/resolve-flix-jar.sh" "$FLIX_JAR")"
 java -jar "$FLIX_JAR" --version
+
+echo "=== release preflight tests ==="
+sh "$ROOT/scripts/test-release-preflight.sh"
+sh "$ROOT/scripts/test-fixture-tools.sh"
 
 echo "=== job: core ==="
 cd "$ROOT/packages/flix-web-core"

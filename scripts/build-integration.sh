@@ -9,16 +9,41 @@ set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FLIX_JAR="${FLIX_JAR:-/tmp/flix-web-ci/flix.jar}"
-PORT="${PORT:-8080}"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/flix-web-integration.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
-BASE="http://localhost:$PORT"
-
-if [ ! -f "$FLIX_JAR" ]; then
-    mkdir -p "$(dirname "$FLIX_JAR")"
-    echo "Downloading flix.jar 0.81.0 to $FLIX_JAR ..."
-    curl -L -o "$FLIX_JAR" "https://github.com/flix/flix/releases/download/v0.81.0/flix.jar"
+# Allocate a loopback-only ephemeral port by default. PORT remains an
+# optional explicit override for debugging, never a readiness assumption.
+PORT="${PORT:-0}"
+case "$PORT" in
+    ''|*[!0-9]*) echo "PORT must be between 0 and 65535" >&2; exit 2 ;;
+esac
+if [ "${#PORT}" -gt 5 ] || [ "$PORT" -gt 65535 ]; then
+    echo "PORT must be between 0 and 65535" >&2
+    exit 2
 fi
+PORT="$(awk -v p="$PORT" 'BEGIN { printf "%.0f", p+0 }')"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/flix-web-integration.XXXXXX")"
+SRV=""
+stop_server() {
+    if [ -n "$SRV" ]; then
+        kill "$SRV" 2>/dev/null || true
+        wait "$SRV" 2>/dev/null || true
+        SRV=""
+    fi
+}
+cleanup() {
+    stop_server
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+FLIX_JAR="$(sh "$ROOT/scripts/resolve-flix-jar.sh" "$FLIX_JAR")"
+
+# All following requests target the local fixture only. Never inherit an
+# HTTP proxy or hang indefinitely on a server waiting for more bytes.
+curl() {
+    command curl --noproxy '*' --connect-timeout 2 --max-time 15 -S "$@"
+}
 
 echo "=== Assembling integration project in $WORK ==="
 mkdir -p "$WORK/src/Web" "$WORK/test" "$WORK/scripts"
@@ -34,8 +59,11 @@ cp -R "$ROOT/packages/flix-web-jdk/static" "$WORK/static"
 for f in "$WORK/src/Main.flix" "$WORK/test/TestJdk.flix"; do
     sed 's/core:://g' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 done
-# The demo binds 8080 by default; allow another port when 8080 is taken locally.
-sed "s/serve(8080/serve($PORT/" "$WORK/src/Main.flix" > "$WORK/src/Main.flix.port" && mv "$WORK/src/Main.flix.port" "$WORK/src/Main.flix"
+# Only the temporary demo source is rewritten. Do not accidentally start
+# the normal all-interface server if the upstream demo changes shape.
+grep -Fq 'serve(8080, appWith(loadStaticDir("static")))' "$WORK/src/Main.flix"
+sed "s/serve(8080, appWith/serveOn(\"127.0.0.1\", $PORT, appWith/" "$WORK/src/Main.flix" > "$WORK/src/Main.flix.port"
+mv "$WORK/src/Main.flix.port" "$WORK/src/Main.flix"
 cat > "$WORK/flix.toml" <<'EOF'
 [package]
 version = "0.0.0"
@@ -54,19 +82,25 @@ bash scripts/check-plain.sh
 echo "=== server + curl ==="
 java -jar "$FLIX_JAR" run > server.log 2>&1 &
 SRV=$!
-trap 'kill "$SRV" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 UP=0
 i=0
-while [ "$i" -lt 24 ]; do
-    sleep 5
-    i=$((i + 1))
-    if curl -s $BASE/health >/dev/null 2>&1; then
-        UP=1
-        echo "Server up after $((i * 5))s"
-        break
+while [ "$i" -lt 60 ]; do
+    kill -0 "$SRV" 2>/dev/null || break
+    bound_port="$(sed -nE 's/^Listening on port ([0-9]+) \(Ctrl-C to stop\)$/\1/p' server.log | head -n 1)"
+    if [ -n "$bound_port" ]; then
+        BASE="http://127.0.0.1:$bound_port"
+        if { [ "$PORT" = 0 ] || [ "$PORT" = "$bound_port" ]; } &&
+            curl -fs "$BASE/health" > ready.txt 2>/dev/null &&
+            [ "$(cat ready.txt)" = '{"status":"ok"}' ]; then
+            UP=1
+            echo "Server ready on loopback port $bound_port"
+            break
+        fi
     fi
+    i=$((i + 1))
+    sleep 2
 done
-if [ "$UP" -ne 1 ]; then
+if [ "$UP" -ne 1 ] || ! kill -0 "$SRV" 2>/dev/null; then
     echo "Server did not come up. server.log:" >&2
     cat server.log >&2
     exit 1
@@ -275,9 +309,7 @@ if [ "$big_code" != "413" ] || ! grep -Fq 'payload too large' "$WORK/flix-web-bo
 fi
 echo "OK: POST /echo with 1.1MB body -> 413 $(cat "$WORK/flix-web-body.txt")"
 
-kill $SRV 2>/dev/null || true
-wait $SRV 2>/dev/null || true
-trap 'rm -rf "$WORK"' EXIT
+stop_server
 
 for expected_log in "POST /users -> 201" "POST /echo -> 200" "POST /users-json -> 415" "POST /echo -> 413" "DELETE /users/7 -> 204" "PUT /users/7 -> 200" "GET / -> 200" "HEAD / -> 200" "GET /redirect -> 302" "POST /form -> 200" "GET /set-cookie -> 200" "GET /static/index.html -> 200" "GET /static/hello.txt -> 200" "GET /static/hello.txt -> 206" "GET /static/hello.txt -> 304" "GET /static/hello.txt -> 416" "GET /static/missing.html -> 404"; do
     if grep -Fq "$expected_log" server.log; then
