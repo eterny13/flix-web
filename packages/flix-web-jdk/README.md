@@ -2,7 +2,7 @@
 
 The JDK `HttpServer` adapter for `flix-web-core`. All Java interop is confined here. Routing decisions are made by the core (`router`).
 
-## 0.7.1 (unreleased)
+## 0.7.1
 
 The HTTP adapter owns response framing. Responses use the exact UTF-8 or
 binary byte length; empty responses use zero-length framing instead of
@@ -17,7 +17,7 @@ The adapter can now be called by a separate Flix application as a mounted
 package. Previously, the server entry point was private and only the bundled
 demo could call it. Version 0.7.0 adds `serveOn(host, port, routes)` for an
 explicit bind address and corrects HTTP 205 Reset Content responses to omit the
-body. JDK 0.7.0 is currently published.
+body.
 
 ## 0.6.1
 
@@ -42,10 +42,10 @@ The adapter has no public server handle, programmatic shutdown, or TLS setup API
 
 ## Quickstart: your own application
 
-Requires Java 21 and Flix 0.81.0. Create a project
-with these files using published JDK 0.7.0 and core 0.8.1. Declare core
-explicitly to use route groups, and mount
-core as `plain` and the JDK adapter as `unrestricted`.
+Requires Java 21 and Flix 0.81.0. This example targets JDK 0.7.1 and core
+0.9.0; both GitHub package releases must be available to resolve these
+dependencies. Declare core explicitly to use route groups and typed query
+helpers, and mount core as `plain` and the JDK adapter as `unrestricted`.
 
 `flix.toml`:
 
@@ -55,19 +55,32 @@ version = "0.1.0"
 flix = "0.81.0"
 
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.8.1", mount = "core", security = "plain" }
-"github:eterny13/flix-web-jdk" = { version = "0.7.0", mount = "jdk", security = "unrestricted" }
+"github:eterny13/flix-web-core" = { version = "0.9.0", mount = "core", security = "plain" }
+"github:eterny13/flix-web-jdk" = { version = "0.7.1", mount = "jdk", security = "unrestricted" }
 ```
 
 `src/Main.flix`:
 
 ```flix
-use core::Web.Route.{get, group}
+use core::Web.Route.{Route, get, group}
 use core::Web.Response.ok
+use core::Web.Request.{optionalInt32QueryParam, optionalBoolQueryParam}
 use jdk::serveOn
 
+def routes(): List[Route] =
+    group("/api",
+        get("/health", _ -> ok("ready")) ::
+        get("/products", req -> match optionalInt32QueryParam("limit", req) {
+            case Err(res) => res
+            case Ok(limit) => match optionalBoolQueryParam("archived", req) {
+                case Err(res) => res
+                case Ok(archived) =>
+                    ok("limit=${Option.getWithDefault(20, limit)}; archived=${Option.getWithDefault(false, archived)}")
+            }
+        }) :: Nil)
+
 def main(): Unit \ IO =
-    serveOn("127.0.0.1", 8080, group("/api", get("/health", _ -> ok("ready")) :: Nil))
+    serveOn("127.0.0.1", 8080, routes())
 ```
 
 From the new project's directory:
@@ -83,6 +96,9 @@ In another terminal:
 curl -i http://127.0.0.1:8080/api/health          # 200, ready
 curl -i http://127.0.0.1:8080/health              # 404
 curl -i -X POST http://127.0.0.1:8080/api/health  # 405
+curl -i 'http://127.0.0.1:8080/api/products'     # 200, limit=20; archived=false
+curl -i 'http://127.0.0.1:8080/api/products?limit=10&archived=true' # 200, limit=10; archived=true
+curl -i 'http://127.0.0.1:8080/api/products?limit=abc' # 400, JSON error
 ```
 
 ## What's included
@@ -105,7 +121,8 @@ curl -i -X POST http://127.0.0.1:8080/api/health  # 405
 
 This is the adapter's own dependency declaration. Its standalone checks
 continue to use the released core 0.7.0. Consumer applications can explicitly
-declare core 0.8.1 as shown above to use newer core APIs such as route groups.
+declare core 0.9.0 as shown above to use newer core APIs such as route groups
+and typed query helpers.
 The core package remains pure regardless of which server binds its routes.
 Flix dependencies are published on GitHub; there are no local-path dependencies.
 

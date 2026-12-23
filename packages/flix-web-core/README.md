@@ -15,9 +15,9 @@ The core of a thin, Ktor-style web library for Flix. It contains only pure routi
 - `Web.StaticFile` — pure static-file support: `safeRelativePath` (percent-decodes and rejects `..`, absolute paths, drive letters, backslashes and NUL), `contentType` (extension -> `Content-Type`, e.g. `.html` / `.css` / `.js` / `.png`, with a charset on text types), `extension`, and an in-memory `StaticFiles` table (`file` / `lookup` / `response` / `conditionalResponse` / `fileHandler`). Each file gets a deterministic strong `etag`; `conditionalResponse` handles `If-None-Match` -> 304 (including weak and list forms) and single byte ranges on GET (`Range: bytes=start-end`, `start-`, `-suffix`) -> 206 with `Content-Range`, or 416 with `bytes */total` when unsatisfiable, plus `Accept-Ranges: bytes`. HEAD ignores Range while still supporting conditional ETag responses. Reading the disk is the adapter's job; `fileHandler` serves `GET /static/*` from the table and answers 404 for missing or unsafe paths.
 - `Web.App` — the demo route table. `GET /`, JSON `GET /health`, `GET /users/{id}`, `GET /search?q=...`, `POST /users` (201), JSON `POST /echo` (400 for malformed JSON), typed JSON `POST /users-json` (201; 400 for bad JSON; 415 unless `Content-Type` is JSON), `PUT /users/{id}` (JSON body, integer id; 200 echo, 400, or 415), `DELETE /users/{id}` (204), `GET /redirect`, `GET /set-cookie`, `GET /cookie`, `POST /form` (415 unless form-encoded), and `GET /static/*` (404 unless `appWith` was given files). Every demo response carries `X-Content-Type-Options: nosniff` through a middleware.
 
-## Upcoming 0.9.0: static validators
+## 0.9.0: static validators
 
-The next version adds `If-Range` for GET: a single exact strong ETag permits a
+Core 0.9.0 adds `If-Range` for GET: a single exact strong ETag permits a
 single byte-range request to resume, while stale, weak, date-based, repeated or
 malformed validators fall back to the complete 200 representation. `If-None-Match`
 retains priority, now including multiple header lines and opaque quoted tags
@@ -32,15 +32,16 @@ This package is built as `plain` (the dependency declaration in `flix-web-jdk` s
 
 ## Usage (from a dependent package)
 
-The following manifest uses the published core 0.8.1. The route-group example
-below requires core 0.8.0 or later. The published JDK adapter 0.7.0 resolves
-core 0.7.0 when built on its own; an application using the route-group API
-needs an explicit dependency on core 0.8.0 or later. APIs marked as part of
-an unreleased version are not available in a consumer pinned to 0.8.1.
+The following manifest targets core 0.9.0. The route-group example below
+requires core 0.8.0 or later, while typed query helpers require core 0.9.0
+or later. The JDK adapter 0.7.1 declares core 0.7.0 as its own dependency;
+applications using newer core APIs should select the required core version
+explicitly. GitHub dependency resolution requires the corresponding package
+release to be available.
 
 ```toml
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.8.1", mount = "core", security = "plain" }
+"github:eterny13/flix-web-core" = { version = "0.9.0", mount = "core", security = "plain" }
 ```
 
 ```flix
@@ -82,7 +83,7 @@ routes and do not add automatic OPTIONS handling.
 
 ## Typed query parameters
 
-Available in the upcoming core 0.9.0 release (not in core 0.8.1).
+Since core 0.9.0.
 
 Use `requireQueryParam` for a required string (empty strings are still
 present). For a required integer or boolean, use `requireInt32QueryParam`
