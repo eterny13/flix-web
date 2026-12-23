@@ -21,10 +21,11 @@ This package is built as `plain` (the dependency declaration in `flix-web-jdk` s
 
 ## Usage (from a dependent package)
 
-For this version, add the following dependency after core 0.8.1 is released.
-The route-group example below requires core 0.8.0 or later. The published JDK
-adapter 0.6.1 resolves core 0.7.0 when built on its own; an application using
-the route-group API needs an explicit dependency on core 0.8.0 or later.
+The following manifest uses the published core 0.8.1. The route-group example
+below requires core 0.8.0 or later. The published JDK adapter 0.7.0 resolves
+core 0.7.0 when built on its own; an application using the route-group API
+needs an explicit dependency on core 0.8.0 or later. APIs marked as part of
+an unreleased version are not available in a consumer pinned to 0.8.1.
 
 ```toml
 [dependencies]
