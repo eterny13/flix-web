@@ -337,12 +337,25 @@ pub mod Web.StaticFile {
     /// True if an If-None-Match header value matches `tag`. Handles "*",
     /// comma-separated lists, weak prefixes, and surrounding whitespace.
     def etagMatches(headerValue: String, tag: String): Bool =
-        List.exists(token -> tokenMatches(tag, token), String.splitOn(substr = ",", headerValue))
+        matchEtagList(Vector.toList(String.toBytes(headerValue)), false, Nil, tag)
 
-    /// True if one If-None-Match token matches `tag`.
+    /// A comma inside the opaque quoted tag is legal RFC 9110 etagc.
+    /// Split the list only at commas outside quotes; ETags have no escaping.
+    def matchEtagList(bs: List[Int8], quoted: Bool, acc: List[Int8], tag: String): Bool =
+        match bs {
+            case Nil => not quoted and tokenMatches(tag, String.fromBytes(List.toVector(List.reverse(acc))))
+            case 34i8 :: rest => matchEtagList(rest, not quoted, 34i8 :: acc, tag)
+            case 44i8 :: rest if not quoted =>
+                if (tokenMatches(tag, String.fromBytes(List.toVector(List.reverse(acc))))) true
+                else matchEtagList(rest, false, Nil, tag)
+            case b :: rest => matchEtagList(rest, quoted, b :: acc, tag)
+        }
+
+    /// True if one If-None-Match token matches `tag` using weak comparison.
     def tokenMatches(tag: String, rawToken: String): Bool =
         let t = String.trim(rawToken);
-        t == "*" or stripWeak(t) == stripWeak(tag)
+        let opaque = stripWeak(t);
+        t == "*" or (isStrongEtag(opaque) and opaque == stripWeak(tag))
 
     /// Removes a leading weak validator prefix "W/" if present.
     def stripWeak(tag: String): String =

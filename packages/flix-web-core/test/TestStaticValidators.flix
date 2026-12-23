@@ -113,3 +113,17 @@ def testStaticIfRangeAcceptsQuotedCustomStrongValidator(): Unit \ Assert =
     let res = rangeRequest(Get, ifRangeHeaders("bytes=0-1", etag(f) :: Nil), f);
     assertEq(expected = 206, Web.Response.status(res));
     assertEq(expected = Some(validatorBytes("se")), Web.Response.bodyBytes(res))
+
+
+@Test
+def testStaticIfNoneMatchQuotedCommaValidator(): Unit \ Assert =
+    let f = StaticFile.StaticFile({ contentType = "text/plain", body = validatorBytes("secret"), etag = "\"custom,tag!\"" });
+    let exact = Map.singleton("If-None-Match", etag(f) :: Nil);
+    assertEq(expected = 304, Web.Response.status(rangeRequest(Get, exact, f)));
+    let weakList = "\"other,tag\", W/" + etag(f) + ", \"tail\"";
+    let hs = Map.insert("If-None-Match", weakList :: Nil, ifRangeHeaders("bytes=0-1", etag(f) :: Nil));
+    let res = rangeRequest(Get, hs, f);
+    assertEq(expected = 304, Web.Response.status(res));
+    assertEq(expected = None, Web.Response.header("Content-Range", res));
+    let partial = Map.singleton("If-None-Match", "\"custom\", \"tag!\"" :: Nil);
+    assertFullFile(f, rangeRequest(Get, partial, f))
