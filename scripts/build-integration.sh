@@ -284,6 +284,44 @@ if [ "$unsat_code" != "416" ] || [ "$unsat_cr" != "bytes */$hello_len" ] || ! gr
 fi
 echo "OK: unsatisfiable range GET /static/hello.txt -> 416"
 
+echo "=== If-Range prevents stale partial downloads ==="
+ifrange_headers="$WORK/if-range-headers.txt"
+ifrange_body="$WORK/if-range-body.txt"
+code="$(curl -s -D "$ifrange_headers" -o "$ifrange_body" -w "%{http_code}" \
+    -H 'Range: bytes=0-4' -H "If-Range: $etag" "$BASE/static/hello.txt")"
+if [ "$code" != 206 ] || [ "$(cat "$ifrange_body")" != Hello ] ||
+    ! tr -d '\r' < "$ifrange_headers" | grep -qi "^Content-Range: bytes 0-4/$hello_len$"; then
+    echo "FAIL: valid strong If-Range did not return matching partial bytes" >&2
+    cat "$ifrange_headers" >&2
+    exit 1
+fi
+echo "OK: matching strong If-Range -> 206"
+
+check_stale_if_range() {
+    code="$(curl -s -D "$ifrange_headers" -o "$ifrange_body" -w "%{http_code}" \
+        -H 'Range: bytes=0-4' "$@" "$BASE/static/hello.txt")"
+    if [ "$code" != 200 ] || ! cmp -s "$ifrange_body" "$WORK/static/hello.txt" ||
+        grep -qi '^Content-Range:' "$ifrange_headers"; then
+        echo "FAIL: invalid If-Range must return the complete representation" >&2
+        cat "$ifrange_headers" >&2
+        exit 1
+    fi
+    echo "OK: $* -> complete 200"
+}
+check_stale_if_range -H 'If-Range: "previous-tag"'
+check_stale_if_range -H "If-Range: W/$etag"
+check_stale_if_range -H "If-Range: $etag" -H "If-Range: $etag"
+check_stale_if_range -H 'If-Range: Wed, 21 Oct 2015 07:28:00 GMT'
+rm -f "$ifrange_body"
+code="$(curl -s -D "$ifrange_headers" -o "$ifrange_body" -w "%{http_code}" \
+    -H 'Range: bytes=0-4' -H 'If-Range: "previous-tag"' \
+    -H "If-None-Match: $etag" "$BASE/static/hello.txt")"
+if [ "$code" != 304 ] || [ -s "$ifrange_body" ]; then
+    echo "FAIL: If-None-Match must take precedence over If-Range" >&2
+    exit 1
+fi
+echo "OK: matching If-None-Match with stale If-Range -> 304"
+
 echo "=== HEAD ignores Range ==="
 for range in "bytes=0-4" "bytes=999-"; do
     code="$(curl -sS --head -D "$WORK/head-range-headers.txt" -o /dev/null -w "%{http_code}" -H "Range: $range" "$BASE/static/hello.txt")"

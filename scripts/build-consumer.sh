@@ -78,7 +78,7 @@ EOF
 cat > src/Main.flix <<'FLIX'
 use core::Web.Route.{Route, get, post, group}
 use core::Web.Response.{ok, mk, binary, addHeader}
-use core::Web.Request.{queryParam, body}
+use core::Web.Request.{queryParam, body, optionalInt32QueryParam, optionalBoolQueryParam}
 use jdk::serve
 use jdk::serveOn
 
@@ -93,6 +93,16 @@ def routes(): List[Route] =
         get("/binary", _ -> binary("application/octet-stream", 0i8 :: 127i8 :: -1i8 :: Nil)) ::
         get("/headers", _ -> addHeader("Set-Cookie", "b=2", addHeader("Set-Cookie", "a=1", ok("cookies")))) ::
         get("/empty", _ -> ok("")) ::
+        get("/empty-binary", _ -> binary("application/octet-stream", Nil)) ::
+        get("/framing", _ -> addHeader("Transfer-Encoding", "chunked",
+            addHeader("Content-Length", "999", ok("日本語")))) ::
+        get("/products", req -> match optionalInt32QueryParam("limit", req) {
+            case Err(r) => r
+            case Ok(v) => match optionalBoolQueryParam("archived", req) {
+                case Err(r) => r
+                case Ok(a) => ok("limit=${Option.getWithDefault(20,v)}; archived=${Option.getWithDefault(false,a)}")
+            }
+        }) ::
         get("/no-content", _ -> mk(204, "text/plain", "must-not-leak")) ::
         get("/reset-content", _ -> mk(205, "text/plain", "must-not-leak")) ::
         get("/not-modified", _ -> mk(304, "text/plain", "must-not-leak")) :: Nil)
@@ -205,9 +215,66 @@ if [ "$(tr -d '\r' < headers.txt | grep -ci '^Set-Cookie: [ab]=[12]$')" != 2 ] |
     cat headers.txt >&2
     exit 1
 fi
+expect_length() {
+    if [ "$(grep -ci '^Content-Length:' headers.txt)" != 1 ] ||
+        ! tr -d '\r' < headers.txt | grep -qi "^Content-Length: $1$" ||
+        grep -qi '^Transfer-Encoding:' headers.txt; then
+        echo "FAIL: expected Content-Length $1 and no Transfer-Encoding" >&2
+        cat headers.txt >&2
+        exit 1
+    fi
+}
+
 check GET /api/empty 200 ''
+expect_length 0
+check GET /api/empty-binary 200 ''
+expect_length 0
+check GET /api/framing 200 '日本語'
+expect_length 9
 check GET /api/no-content 204 ''
+if grep -qiE '^(Content-Length|Transfer-Encoding):' headers.txt; then
+    echo "FAIL: 204 must not advertise body framing" >&2
+    cat headers.txt >&2
+    exit 1
+fi
 check GET /api/reset-content 205 ''
+expect_length 0
 check GET /api/not-modified 304 ''
+
+head_request() {
+    head_code="$(curl -sS --noproxy '*' --connect-timeout 2 --max-time 5 \
+        --head -D headers.txt -o /dev/null -w '%{http_code}' \
+        "http://127.0.0.1:$PORT$1")"
+    if [ "$head_code" != 200 ]; then
+        echo "FAIL: HEAD $1 -> $head_code" >&2
+        exit 1
+    fi
+}
+head_length() {
+    head_request "$1"
+    expect_length "$2"
+    echo "OK: HEAD $1 -> 200 (representation byte length $2)"
+}
+head_length /api/utf8 9
+head_length /api/binary 3
+head_length /api/empty-binary 0
+head_length /api/framing 9
+# An empty text body may be an unmaterialized HEAD representation.
+# Without explicit length metadata the adapter deliberately omits framing.
+head_request /api/empty
+if grep -qiE '^(Content-Length|Transfer-Encoding):' headers.txt; then
+    echo "FAIL: HEAD empty text with unspecified metadata must omit framing" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+echo "OK: HEAD /api/empty -> 200 without length metadata"
+
+# Exercise typed helpers through independently mounted public packages,
+# including exact error response and URI decoding.
+check GET /api/products 200 'limit=20; archived=false'
+check GET '/api/products?limit=%32%35&archived=true' 200 'limit=25; archived=true'
+check GET '/api/products?limit=oops' 400 "{\"error\":\"invalid query parameter 'limit': expected an integer\"}"
+check GET '/api/products?limit=2147483648' 400 "{\"error\":\"invalid query parameter 'limit': expected an integer\"}"
+check GET '/api/products?archived=yes' 400 "{\"error\":\"invalid query parameter 'archived': expected true or false\"}"
 
 echo "=== mounted consumer: ALL OK ==="
