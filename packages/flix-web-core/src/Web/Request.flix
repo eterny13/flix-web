@@ -138,6 +138,71 @@ pub mod Web.Request {
     pub def queryParam(name: String, r: Request): Option[String] =
         Map.get(name, queryParams(r))
 
+    /// Returns the query value `name`, or a JSON 400 response when absent.
+    /// A present but empty value is returned as Ok("").
+    pub def requireQueryParam(name: String, r: Request): Result[Response, String] =
+        match queryParam(name, r) {
+            case Some(s) => Ok(s)
+            case None => Err(missingQueryParam(name))
+        }
+
+    /// Decodes an optional query parameter with a pure parser. None means
+    /// the parameter is absent; a present value the parser rejects produces
+    /// a JSON 400 response. `expected` describes the parser's accepted
+    /// input for the error message. The raw query value is not echoed.
+    pub def decodeOptionalQueryParam(name: String, expected: String, parse: String -> Option[a], r: Request): Result[Response, Option[a]] =
+        match queryParam(name, r) {
+            case None => Ok(None)
+            case Some(raw) => match parse(raw) {
+                case Some(v) => Ok(Some(v))
+                case None => Err(Web.Response.badRequestJson("invalid query parameter '${name}': expected ${expected}"))
+            }
+        }
+
+    /// Like `decodeOptionalQueryParam`, but absence also produces a 400.
+    pub def decodeRequiredQueryParam(name: String, expected: String, parse: String -> Option[a], r: Request): Result[Response, a] =
+        match decodeOptionalQueryParam(name, expected, parse, r) {
+            case Err(res) => Err(res)
+            case Ok(None) => Err(missingQueryParam(name))
+            case Ok(Some(v)) => Ok(v)
+        }
+
+    /// Returns a query value as an Int32, or None if absent or invalid.
+    /// For unambiguous error handling, use `optionalInt32QueryParam`.
+    pub def queryParamInt32(name: String, r: Request): Option[Int32] =
+        match queryParam(name, r) {
+            case Some(s) => Int32.fromString(s)
+            case None => None
+        }
+
+    /// Returns Ok(None) for an absent parameter, Ok(Some(n)) for a
+    /// valid Int32, or a JSON 400 response for an invalid or overflowing
+    /// value. This does not enforce application-specific numeric bounds.
+    pub def optionalInt32QueryParam(name: String, r: Request): Result[Response, Option[Int32]] =
+        decodeOptionalQueryParam(name, "an integer", Int32.fromString, r)
+
+    /// Returns a query value as an Int32, or a JSON 400 response when
+    /// absent, invalid, or outside the Int32 range.
+    pub def requireInt32QueryParam(name: String, r: Request): Result[Response, Int32] =
+        decodeRequiredQueryParam(name, "an integer", Int32.fromString, r)
+
+    /// Returns Ok(None) when absent, or Ok(Some(b)) for the exact
+    /// lowercase strings "true" or "false". Other values return a JSON 400.
+    pub def optionalBoolQueryParam(name: String, r: Request): Result[Response, Option[Bool]] =
+        decodeOptionalQueryParam(name, "true or false", parseQueryBool, r)
+
+    /// Like `optionalBoolQueryParam`, but absence also produces a 400.
+    pub def requireBoolQueryParam(name: String, r: Request): Result[Response, Bool] =
+        decodeRequiredQueryParam(name, "true or false", parseQueryBool, r)
+
+    def missingQueryParam(name: String): Response =
+        Web.Response.badRequestJson("missing query parameter '${name}'")
+
+    def parseQueryBool(s: String): Option[Bool] =
+        if (s == "true") Some(true)
+        else if (s == "false") Some(false)
+        else None
+
     /// Returns the first value for header `name` (case-insensitive), or None if absent.
     pub def header(name: String, r: Request): Option[String] =
         findHeader(String.toLowerCase(name), Map.toList(headers(r)))

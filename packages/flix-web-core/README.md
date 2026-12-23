@@ -69,6 +69,46 @@ the same core version. The example handles `GET /api/v1` and
 parameters across prefix and child. `patch` and `options` create explicit
 routes and do not add automatic OPTIONS handling.
 
+## Typed query parameters
+
+Use `requireQueryParam` for a required string (empty strings are still
+present). For a required integer or boolean, use `requireInt32QueryParam`
+or `requireBoolQueryParam`. The `optionalInt32QueryParam` and
+`optionalBoolQueryParam` variants distinguish an absent value (`Ok(None)`)
+from a present but invalid value (a ready-made JSON 400 response).
+`queryParamInt32` is a simpler `Option[Int32]` lookup that intentionally
+returns `None` for either case.
+
+For example, a request with no `limit` uses 20; `?limit=25` uses 25;
+`?limit=`, `?limit=abc` and out-of-range integers return 400, rather than
+silently using the default. Domain-specific bounds remain the handler's job:
+
+```flix
+use core::Web.Request.{Request, optionalInt32QueryParam}
+use core::Web.Response.{Response, ok, badRequestJson}
+
+def products(req: Request): Response =
+    match optionalInt32QueryParam("limit", req) {
+        case Err(res) => res
+        case Ok(value) =>
+            let limit = Option.getWithDefault(20, value);
+            if (limit < 1 or limit > 100) badRequestJson("limit must be 1..100")
+            else ok("limit=${limit}")
+    }
+```
+
+Integer decoding uses Flix's `Int32.fromString` (including signs and trimmed
+leading or trailing whitespace). Boolean decoding accepts only lowercase
+`true` and `false`; `1`, `yes` and `True` are invalid. For custom types, pass a
+pure `String -> Option[a]` parser and an expected-value description to
+`decodeOptionalQueryParam(name, expected, parse, request)` or
+`decodeRequiredQueryParam(name, expected, parse, request)`. These helpers do
+not reflect the raw query value in their 400 error response.
+
+All helpers read the existing decoded query map: duplicate keys retain their
+last value, percent escapes are decoded, and literal `+` remains `+` (unlike
+form-encoded request bodies). No query map or routing behavior changes.
+
 ## Running it
 
 Prerequisites: Java 21+ and `flix.jar` (v0.81.0). `flix.jar` is not included in the repository. `scripts/ci-local.sh` (at the repository root) downloads it.
