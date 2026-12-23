@@ -49,15 +49,20 @@ pub mod Web.StaticFile {
         case StaticFile(x) => x#etag
     }
 
-    /// Computes a deterministic strong ETag ("<size>-<hash>") from bytes.
-    /// The hash is a 31-based rolling hash reduced modulo 1,000,000,007.
+    /// Computes a deterministic, collision-resistant strong ETag from
+    /// the bytes, using the standard library SHA-256 function.
     def computeEtag(bs: List[Int8]): String =
-        let h = List.foldLeft((acc, b) ->
-            let n = Int8.toInt32(b);
-            let ub = if (n < 0) n + 256 else n;
-            Int64.remainder(acc * 31i64 + Int32.toInt64(ub), 1000000007i64),
-            0i64, bs);
-        "\"${List.length(bs)}-${h}\""
+        let digest = Util.Checksum.sha256(List.toVector(bs));
+        let hex = List.join("", List.map(hexByte, Vector.toList(digest)));
+        "\"sha256-${hex}\""
+
+    /// Formats a signed byte as two lowercase hexadecimal digits.
+    def hexByte(b: Int8): String =
+        let n = Int32.bitwiseAnd(Int8.toInt32(b), 255);
+        hexDigit(n / 16) + hexDigit(Int32.remainder(n, 16))
+
+    def hexDigit(n: Int32): String =
+        String.slice(start = n, end = n + 1, "0123456789abcdef")
 
     /// Returns the extension of `fileName` in lowercase, without the dot.
     /// "index.html" gives "html", "img/a.tar.gz" gives "gz",
@@ -170,8 +175,11 @@ pub mod Web.StaticFile {
     /// - On GET, a valid single "bytes=start-end", "bytes=start-", or
     ///   "bytes=-suffix" Range gives 206 with the requested slice and
     ///   Content-Range. An unsatisfiable range gives 416 with
-    ///   "Content-Range: bytes * /total". Malformed or multi-range
+    ///   "Content-Range: bytes */total". Malformed or multi-range
     ///   headers are ignored and get the full 200 response.
+    /// - If-Range permits a range only when its validator is a single
+    ///   strong ETag equal to the file's ETag. Otherwise the full file
+    ///   is sent; HTTP-date validators are unsupported.
     /// - Range is ignored for HEAD and other methods.
     /// - Otherwise the full 200 response is returned.
     pub def conditionalResponse(req: Request, rawPath: String, files: StaticFiles): Response =
@@ -179,15 +187,11 @@ pub mod Web.StaticFile {
             case None => Response.notFound()
             case Some(f) =>
                 let tag = etag(f);
-                match Web.Request.header("If-None-Match", req) {
-                    case Some(inm) =>
-                        if (etagMatches(inm, tag))
-                            Response.withHeader("ETag", tag,
-                                Response.withHeader("Accept-Ranges", "bytes", Response.notModified()))
-                        else
-                            rangeOrFull(req, f)
-                    case None => rangeOrFull(req, f)
-                }
+                if (List.exists(inm -> etagMatches(inm, tag), requestHeaderValues("If-None-Match", req)))
+                    Response.withHeader("ETag", tag,
+                        Response.withHeader("Accept-Ranges", "bytes", Response.notModified()))
+                else
+                    rangeOrFull(req, f)
         }
 
     /// Returns the full 200 response for a static file with its ETag
@@ -197,14 +201,54 @@ pub mod Web.StaticFile {
             Response.withHeader("Accept-Ranges", "bytes",
                 Response.binary(fileContentType(f), fileBody(f))))
 
-    /// Applies a Range header to a GET request, falling back to the full response.
+    /// Collects all values case-insensitively. Repeated field lines are
+    /// meaningful for If-None-Match and ambiguous for single-range handling.
+    def requestHeaderValues(name: String, req: Request): List[String] =
+        let lower = String.toLowerCase(name);
+        List.foldLeft((acc, kv) -> match kv {
+            case (k, vs) =>
+                if (String.toLowerCase(k) == lower) List.append(acc, vs)
+                else acc
+        }, Nil, Map.toList(Web.Request.headers(req)))
+
+    /// RFC 9110 section 13.1.5: a failed If-Range condition suppresses
+    /// Range. This table has no Last-Modified validator; use strong ETag
+    /// comparison only, rejecting weak and repeated validators.
+    def ifRangeMatches(req: Request, tag: String): Bool =
+        match requestHeaderValues("If-Range", req) {
+            case Nil => true
+            case raw :: Nil => isStrongEtag(tag) and String.trim(raw) == tag
+            case _ => false
+        }
+
+    /// A strong ETag is a quoted opaque tag (RFC 9110 section 8.8.3).
+    /// Check the syntax here since callers can construct StaticFile values.
+    def isStrongEtag(tag: String): Bool =
+        match Vector.toList(String.toBytes(tag)) {
+            case 34i8 :: rest => match List.reverse(rest) {
+                case 34i8 :: inside => List.forAll(validEtagByte, inside)
+                case _ => false
+            }
+            case _ => false
+        }
+
+    /// etagc = %x21 / %x23-7E / obs-text (high bytes >= 0x80).
+    def validEtagByte(b: Int8): Bool =
+        let n = Int8.toInt32(b);
+        n == 33 or (n >= 35 and n <= 126) or n < 0
+
+    /// Applies a single Range header to a GET request, falling back to the full response.
     /// RFC 9110 section 14.2 defines Range only for GET.
     def rangeOrFull(req: Request, f: StaticFile): Response =
-        if (not Web.Method.eq(Web.Request.method(req), Web.Method.Get))
+        if (not Web.Method.eq(Web.Request.method(req), Web.Method.Get) or not ifRangeMatches(req, etag(f)))
             fullResponse(f)
         else
+            let value = match requestHeaderValues("Range", req) {
+                case raw :: Nil => Some(raw)
+                case _ => None
+            };
             let total = List.length(fileBody(f));
-            match classifyRange(Web.Request.header("Range", req), total) {
+            match classifyRange(value, total) {
                 case RangeOutcome.PartialRange(s, e) =>
                     let part = List.slice(start = s, end = e + 1, fileBody(f));
                     let res1 = Response.binaryWithStatus(206, fileContentType(f), part);
@@ -293,12 +337,25 @@ pub mod Web.StaticFile {
     /// True if an If-None-Match header value matches `tag`. Handles "*",
     /// comma-separated lists, weak prefixes, and surrounding whitespace.
     def etagMatches(headerValue: String, tag: String): Bool =
-        List.exists(token -> tokenMatches(tag, token), String.splitOn(substr = ",", headerValue))
+        matchEtagList(Vector.toList(String.toBytes(headerValue)), false, Nil, tag)
 
-    /// True if one If-None-Match token matches `tag`.
+    /// A comma inside the opaque quoted tag is legal RFC 9110 etagc.
+    /// Split the list only at commas outside quotes; ETags have no escaping.
+    def matchEtagList(bs: List[Int8], quoted: Bool, acc: List[Int8], tag: String): Bool =
+        match bs {
+            case Nil => not quoted and tokenMatches(tag, String.fromBytes(List.toVector(List.reverse(acc))))
+            case 34i8 :: rest => matchEtagList(rest, not quoted, 34i8 :: acc, tag)
+            case 44i8 :: rest if not quoted =>
+                if (tokenMatches(tag, String.fromBytes(List.toVector(List.reverse(acc))))) true
+                else matchEtagList(rest, false, Nil, tag)
+            case b :: rest => matchEtagList(rest, quoted, b :: acc, tag)
+        }
+
+    /// True if one If-None-Match token matches `tag` using weak comparison.
     def tokenMatches(tag: String, rawToken: String): Bool =
         let t = String.trim(rawToken);
-        t == "*" or stripWeak(t) == stripWeak(tag)
+        let opaque = stripWeak(t);
+        t == "*" or (isStrongEtag(opaque) and opaque == stripWeak(tag))
 
     /// Removes a leading weak validator prefix "W/" if present.
     def stripWeak(tag: String): String =

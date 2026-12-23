@@ -10,14 +10,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Test release preflight
-        run: sh scripts/test-release-preflight.sh
+      - name: Test release preflight and fixture tools
+        run: |
+          sh scripts/test-release-preflight.sh
+          sh scripts/test-fixture-tools.sh
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
       - name: Download flix.jar 0.81.0
-        run: curl -L -o /tmp/flix.jar https://github.com/flix/flix/releases/download/v0.81.0/flix.jar
+        run: sh scripts/resolve-flix-jar.sh /tmp/flix.jar
       - name: flix check
         working-directory: packages/flix-web-core
         run: java -jar /tmp/flix.jar check
@@ -60,7 +62,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Download flix.jar 0.81.0
-        run: curl -L -o /tmp/flix.jar https://github.com/flix/flix/releases/download/v0.81.0/flix.jar
+        run: sh scripts/resolve-flix-jar.sh /tmp/flix.jar
       - name: flix check
         working-directory: packages/flix-web-jdk
         run: java -jar /tmp/flix.jar check
