@@ -348,6 +348,61 @@ def testJdkHttpChunkedAndEmptyBody(): Unit \ { Assert, IO } =
     assertEq(expected = (200, "0"), (noBodyCode, noBody));
     assertEq(expected = (413, "{\"error\":\"payload too large\"}"), (largeCode, largeBody))
 
+/// Read only one response's header and known-size body; don't wait for EOF
+/// while HttpServer may be draining unread input after the response.
+def readRawHeaderPrefix(input: InputStream, acc: List[Int8], remaining: Int32): Option[String] \ IO =
+    match acc {
+        case 10i8 :: 13i8 :: 10i8 :: 13i8 :: _ => Some(String.fromBytes(List.toVector(List.reverse(acc))))
+        case _ =>
+            if (remaining == 0)
+                None
+            else
+                let b = input.read();
+                if (b < 0) None
+                else readRawHeaderPrefix(input, Int32.truncateToInt8(b) :: acc, remaining - 1)
+    }
+
+@Test
+def testJdkHttpOversizedPrefixRejectedBeforeDrain(): Unit \ { Assert, IO } =
+    let routes = post("/len", echoBodyLength) :: Nil;
+    let expected = "{\"error\":\"payload too large\"}";
+    let response = withTestServerLimit(4, routes, port -> try {
+        let socket = new Socket("127.0.0.1", port);
+        let result = try {
+            socket.setSoTimeout(5000);
+            let out = socket.getOutputStream();
+            // Declared length remains incomplete after this over-limit
+            // prefix. An implementation draining before responding stalls.
+            let req = "POST /len HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 100\r\n\r\n12345";
+            region rc {
+                out.write(Vector.toArray(rc, String.toBytes(req)))
+            };
+            out.flush();
+            let input = socket.getInputStream();
+            let prefix = match readRawHeaderPrefix(input, Nil, 8192) {
+                case None => None
+                case Some(h) =>
+                    let bytes = input.readNBytes(Vector.length(String.toBytes(expected)));
+                    Some(parseRawResponse(h + String.fromBytes(Array.toVector(bytes))))
+            };
+            // Only now let the server's possible drain complete.
+            socket.shutdownOutput();
+            prefix
+        } catch {
+            case _: IOException => None
+        };
+        socket.close();
+        result
+    } catch {
+        case _: IOException => None
+    });
+    match response {
+        case None => assertTrue(false)
+        case Some((code, hs, respBody)) =>
+            assertEq(expected = (413, expected), (code, respBody));
+            assertEq(expected = "close", String.toLowerCase(rawHeader("Connection", hs)))
+    }
+
 @Test
 def testJdkHttpZeroLimit(): Unit \ { Assert, IO } =
     let routes = post("/len", echoBodyLength) :: Nil;

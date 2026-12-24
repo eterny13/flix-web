@@ -173,9 +173,12 @@ java -jar /path/to/flix.jar run # starts on port 8080
   `{"error":"payload too large"}` before routing. A failed or truncated body
   read gets `400` with `{"error":"invalid request body"}` when the transport
   can respond; the adapter does not call the route handler on either failure,
-  and it closes that connection rather than attempting to reuse it. Valid
-  empty bodies still reach the handler. The configurable limit does not add
-  streaming, a request read deadline, or an aggregate memory/concurrency cap.
+  and the response requests `Connection: close` rather than reusing it.
+  Java's server owns connection cleanup and may drain unread request bytes
+  after sending the rejection; neither the byte limit nor the close request
+  bounds read/drain duration. Valid empty bodies still reach the handler.
+  The configurable limit does not add streaming, a request read deadline,
+  slow-client protection, or an aggregate memory/concurrency cap.
 - In the bundled demo, static files are loaded into memory at startup. Symlinks are skipped, and a request path only matches an exact key from that walk, so traversal cannot escape the directory even before `safeRelativePath` rejects `..`. Changes on disk need a restart. With the standalone adapter's minimum core 0.7.0 dependency, static responses include a deterministic ETag and support `If-None-Match` (304) and single byte ranges (206/416); `If-Modified-Since` / `If-Range` and multi-range requests are not handled by that core version. Consumers can select a newer compatible core for additional static-file features.
 - Response headers from `Response.headers` (e.g. `Allow`, `X-Content-Type-Options`, multiple `Set-Cookie` values) are forwarded to the Java exchange. The adapter owns `Transfer-Encoding` and `Content-Length`: user-supplied framing headers are filtered case-insensitively, and regular responses are framed using the actual UTF-8/binary byte count (zero for empty responses).
 - HEAD never transmits a body. A nonempty text or materialized binary body represents the hypothetical GET representation and supplies its byte length. A handler that deliberately returns empty text for HEAD may supply a single ASCII-decimal, nonnegative `Content-Length` up to Int64 max as metadata; otherwise the adapter omits the length. It is the handler's responsibility that metadata (or any represented body) matches the corresponding GET response.
