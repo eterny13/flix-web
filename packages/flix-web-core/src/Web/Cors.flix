@@ -123,15 +123,17 @@ pub mod Web.Cors {
             })
         }
 
-    /// CORS middleware. Requests without an Origin header pass through
-    /// untouched. Requests from an allowed origin get CORS response
-    /// headers. Preflight requests (OPTIONS with Origin and
+    /// CORS middleware. Requests without an Origin header, or from an
+    /// origin that is not allowed, get the underlying handler's response.
+    /// Requests from an allowed origin get CORS response headers.
+    /// Preflight requests (OPTIONS with Origin and
     /// Access-Control-Request-Method) are answered directly with 204
     /// and the CORS headers, or 403 when the origin, method, or
-    /// requested headers are not allowed.
+    /// requested headers are not allowed. Every response varies by
+    /// Origin; OPTIONS also varies by the preflight request fields.
     pub def middleware(config: CorsConfig): Web.Middleware.Middleware =
         h -> req ->
-            match Web.Request.header("Origin", req) {
+            let res = match Web.Request.header("Origin", req) {
                 case None => h(req)
                 case Some(origin) =>
                     if (not originAllowed(config, origin))
@@ -141,7 +143,8 @@ pub mod Web.Cors {
                         preflightResponse(config, origin, req)
                     else
                         addCorsHeaders(config, origin, h(req))
-            }
+            };
+            addVary(req, res)
 
     /// Wraps every route in `routes` with the CORS middleware and adds an
     /// OPTIONS route for each existing pattern, so preflight and plain
@@ -194,8 +197,7 @@ pub mod Web.Cors {
             let res2 = addCorsHeaders(config, origin, res1);
             let res3 = Response.withHeader("Access-Control-Allow-Methods", allowMethodsHeader(config), res2);
             let res4 = addAllowHeaders(config, req, res3);
-            let res5 = addMaxAge(config, res4);
-            Response.withHeader("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers", res5)
+            addMaxAge(config, res4)
 
     /// Adds the standard CORS response headers for `origin`.
     def addCorsHeaders(config: CorsConfig, origin: String, res: Response): Response =
@@ -203,12 +205,43 @@ pub mod Web.Cors {
             case CorsConfig.CorsConfig(x) =>
                 let res1 = Response.withHeader("Access-Control-Allow-Origin", allowOriginValue(x#allowOrigins, x#allowCredentials, origin), res);
                 let res2 = if (x#allowCredentials) Response.withHeader("Access-Control-Allow-Credentials", "true", res1) else res1;
-                let res3 = if (List.isEmpty(x#exposeHeaders))
+                if (List.isEmpty(x#exposeHeaders))
                     res2
                 else
-                    Response.withHeader("Access-Control-Expose-Headers", List.join(", ", x#exposeHeaders), res2);
-                Response.addHeader("Vary", "Origin", res3)
+                    Response.withHeader("Access-Control-Expose-Headers", List.join(", ", x#exposeHeaders), res2)
         }
+
+    /// Add all dimensions that can change the CORS response, on every
+    /// branch, including absence of Origin and rejected preflights.
+    /// Even wildcard policies emit CORS headers only when Origin is present.
+    /// Gather every Vary field line (with case-insensitive names) and
+    /// combine its comma-separated field names without duplicates.
+    /// RFC 9110 section 12.5.5: "*" already varies by every selection factor.
+    def addVary(req: Request, res: Response): Response =
+        let required = if (Web.Method.eq(Web.Request.method(req), Options))
+            "Origin" :: "Access-Control-Request-Method" :: "Access-Control-Request-Headers" :: Nil
+        else
+            "Origin" :: Nil;
+        let existing = List.foldLeft((acc, kv) -> match kv {
+            case (name, values) =>
+                if (String.toLowerCase(name) == "vary")
+                    List.foldLeft((fields, line) ->
+                        List.foldLeft(addVaryField, fields, String.splitOn(substr = ",", line)), acc, values)
+                else
+                    acc
+        }, Nil, Map.toList(Response.headers(res)));
+        let fields = List.foldLeft(addVaryField, existing, required);
+        let value = if (List.exists(n -> n == "*", fields)) "*" else List.join(", ", List.reverse(fields));
+        Response.withHeader("Vary", value, res)
+
+    /// Accumulate unique Vary field names in reverse first-occurrence order.
+    def addVaryField(acc: List[String], raw: String): List[String] =
+        let field = String.trim(raw);
+        let lower = String.toLowerCase(field);
+        if (String.isEmpty(field) or List.exists(n -> String.toLowerCase(n) == lower, acc))
+            acc
+        else
+            field :: acc
 
     /// The Access-Control-Allow-Origin value: exact origin if listed,
     /// otherwise "*" unless credentials require echoing the origin.
