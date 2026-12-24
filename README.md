@@ -78,7 +78,7 @@ GitHub Actions (`.github/workflows/ci.yml`) separates the core, source integrati
   `serveOnWithLimit` APIs configure the maximum number of request bytes;
   a valid empty body remains distinct from a failed read and an over-limit
   request. Read failures do not reach route handlers; rejected body reads
-  close the connection, with 400 for malformed or unreadable bodies when a
+  prevent connection reuse, with 400 for failed or truncated body reads when a
   response can be delivered and 413 for oversized bodies. Response framing
   and the standalone core 0.7.0 dependency minimum remain unchanged.
 
