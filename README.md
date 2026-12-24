@@ -139,8 +139,9 @@ dependency pins, or a changed sample contract fail explicitly rather than
 silently substituting source or declaring a different resolved pair valid.
 Read-only means no repository or release writes; this command deliberately
 compiles and runs the selected published code locally, so use only trusted
-tags. It is separate from the candidate-mounted CI and release workflow. Run the verifier's network-free
-guard tests with:
+tags. The cold published-package check is separate from candidate-mounted
+CI and the release workflow. CI runs the verifier's offline guard tests
+without downloading published packages. Run the same guards locally with:
 
 ```sh
 python3 scripts/test-verify-published.py
