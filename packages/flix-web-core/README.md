@@ -5,7 +5,7 @@ The core of a thin, Ktor-style web library for Flix. It contains only pure routi
 ## What's included
 
 - `Web.Method` — `Get` / `Post` / `Put` / `Delete` / `Head` / `Options` / `Patch` plus `fromString` / `toString` / `eq`.
-- `Web.Request` — `method` / `path` / `queryParams` / `headers` / `params` / `body`. `percentDecode` decodes UTF-8 percent-encoded strings byte by byte, `parseQuery` turns `?q=flix&lang=en` into a decoded `Map`, `jsonBody` parses the body with `Util.Json`, and `jsonDecode` / `jsonDecodeStrict` decode it into a typed value through `FromJson`. `mediaType` / `isJson` read the `Content-Type` (case-insensitive, parameters ignored, `+json` accepted); `jsonDecodeStrict` additionally returns a ready-made 415 (wrong Content-Type) or 400 `{"error": ...}` response. `param` / `queryParam` / `header` retrieve a single value, and `withHeaders` / `withParams` update headers or path parameters. `cookies` / `cookie` parse the `Cookie` request header. `isForm` checks `application/x-www-form-urlencoded`, `parseForm` / `formParams` decode `+` as space plus percent-encoding, and `formDecodeStrict` returns a ready-made 415 response when the Content-Type is wrong.
+- `Web.Request` — `method` / `path` / `queryParams` / `headers` / `params` / `body`. `percentDecode` decodes UTF-8 percent-encoded strings byte by byte, `parseQuery` turns `?q=flix&lang=en` into a decoded `Map`, `jsonBody` parses the body with `Util.Json`, and `jsonDecode` / `jsonDecodeStrict` decode it into a typed value through `FromJson`. `mediaType` / `isJson` read the `Content-Type` (case-insensitive, parameter values not interpreted, `+json` accepted); `jsonDecodeStrict` additionally returns a ready-made 415 (wrong Content-Type) or 400 `{"error": ...}` response. `param` / `queryParam` / `header` retrieve a single value, and `withHeaders` / `withParams` update headers or path parameters. `cookies` / `cookie` parse the `Cookie` request header. `isForm` checks `application/x-www-form-urlencoded`, `parseForm` / `formParams` decode `+` as space plus percent-encoding, and `formDecodeStrict` returns a ready-made 415 response when the Content-Type is wrong.
 - `Web.Response` — `status` / `contentType` / `body` / `bodyBytes` / `headers`. `binary` / `binaryWithStatus` build responses with a raw byte body (static images, fonts, partial content), served without a UTF-8 round trip. `withHeader` sets a response header (case-insensitive replace), `addHeader` appends (for multiple `Set-Cookie` headers), and `header` reads one. `withCookie` / `withCookieOptions` add a validated `Set-Cookie` header. Provides `ok` / `json` (raw JSON string) / `jsonOf` (compact JSON value) / `jsonOfValue` / `createdJsonOfValue` (via `ToJson`) / `errorJson` / `badRequestJson` / `unsupportedMediaType` / `created` / `noContent` (204) / `notFound` and `methodNotAllowed` (both JSON `{"error": ...}`) / `methodNotAllowedWith` (405 plus an `Allow` header) / `notModified` (304) / `unauthorized` / `forbidden` / `internalServerError` / `redirect` plus `movedPermanently` / `found` / `seeOther` / `temporaryRedirect` / `permanentRedirect` with a `Location` header.
 - `Web.Cookie` — `CookieOptions` with safe defaults (`Path=/`, `HttpOnly`, `SameSite=Lax`) and builders (`withPath` / `withoutPath` / `withDomain` / `withMaxAge` / `withHttpOnly` / `withSecure` / `withSameSite` / `withoutSameSite`). `parse` parses a `Cookie` request header; `serialize` renders a `Set-Cookie` value and returns None for unsafe names, values, or attributes, preventing header injection.
 - `Web.Route` — `Route` (method, pattern, handler) and `router`. Segments such as `{id}` are captured into `Request.params`; a trailing `*` (e.g. `/static/*`) captures the remaining path, slashes included, as the parameter `*` (`Request.wildcard`). HEAD requests fall back to the matching GET route unless an explicit `head` route exists; the adapter omits the body on HEAD. If no route matches, it returns 404; if the path matches but the method differs, it returns 405 with an `Allow` header listing the methods the path supports (GET implies HEAD).
@@ -139,6 +139,24 @@ not reflect the raw query value in their 400 error response.
 All helpers read the existing decoded query map: duplicate keys retain their
 last value, percent escapes are decoded, and literal `+` remains `+` (unlike
 form-encoded request bodies). No query map or routing behavior changes.
+
+## Content-Type validation (0.9.1 candidate)
+
+`Web.Request.mediaType` interprets one syntactically valid Content-Type
+field, returning the lowercase type/subtype without its parameters.
+Missing, repeated (including identical values or differently cased field
+names), comma-combined and malformed fields return `None`. JSON and form
+strict decoders, and the JSON middleware for POST/PUT/PATCH, respond with
+415 to invalid or unsupported media types before decoding or handling.
+
+For example, `Application/Vnd.Api+JSON; note="a,b; c"` remains a valid JSON
+media type, whereas bare `foo+json` or a comma-combined Content-Type does
+not. The parameter syntax follows [RFC 9110 sections 5.6.4, 5.6.6 and 8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3);
+quoted delimiters and escaped quotes/backslashes are accepted. Validation
+covers field syntax, not IANA registration or media-type-specific parameter
+semantics (including duplicate parameter names or charset values); body
+decoding remains unchanged. The generic first-value `Web.Request.header`
+accessor is unchanged.
 
 ## Running it
 

@@ -73,22 +73,102 @@ pub mod Web.Request {
             case Err(e) => Err(e)
         }
 
-    /// Returns the media type of the Content-Type header: lowercased,
-    /// without parameters such as `; charset=utf-8`. None if absent.
+    /// Returns the lowercased type/subtype of a single, valid Content-Type
+    /// field, without its parameters. Missing, repeated and malformed fields
+    /// return None rather than choosing an ambiguous interpretation.
     pub def mediaType(r: Request): Option[String] =
-        match header("Content-Type", r) {
-            case Some(ct) => match String.splitOn(substr = ";", ct) {
-                case m :: _ => Some(String.toLowerCase(String.trim(m)))
-                case Nil => None
-            }
-            case None => None
+        match Map.toList(Map.filterWithKey((name, _) -> String.toLowerCase(name) == "content-type", headers(r))) {
+            case (_, ct :: Nil) :: Nil => parseMediaType(ct)
+            case _ => None
         }
 
-    /// True if the Content-Type is application/json or a `+json` type
-    /// such as application/vnd.api+json (case-insensitive).
+    // Content-Type is a singleton field (RFC 9110 sections 8.3, 8.3.1).
+    // Parse the entire value so commas outside quotes cannot be mistaken for
+    // parameters of the first media type in a combined field value.
+    def parseMediaType(ct: String): Option[String] =
+        let (major, rest) = List.span(isMediaNameByte, skipOws(Vector.toList(String.toBytes(ct))));
+        match rest {
+            case 47i8 :: tail =>
+                let (minor, after) = List.span(isMediaNameByte, tail);
+                if (List.isEmpty(major) or List.isEmpty(minor) or not validMediaParameters(after))
+                    None
+                else
+                    let m = String.fromBytes(List.toVector(major)) + "/" + String.fromBytes(List.toVector(minor));
+                    Some(String.toLowerCase(m))
+            case _ => None
+        }
+
+    // Wildcards identify ranges in Accept, not actual Content-Type media types.
+    def isMediaNameByte(b: Int8): Bool = isTokenByte(b) and b != 42i8
+
+    // ASCII token characters (RFC 9110 section 5.6.2).
+    def isTokenByte(b: Int8): Bool =
+        (b >= 48i8 and b <= 57i8) or (b >= 65i8 and b <= 90i8) or (b >= 97i8 and b <= 122i8) or
+        b == 33i8 or b == 35i8 or b == 36i8 or b == 37i8 or b == 38i8 or b == 39i8 or
+        b == 42i8 or b == 43i8 or b == 45i8 or b == 46i8 or b == 94i8 or b == 95i8 or
+        b == 96i8 or b == 124i8 or b == 126i8
+
+    // Optional HTTP whitespace consists only of SP and HTAB.
+    def skipOws(bs: List[Int8]): List[Int8] =
+        List.dropWhile(b -> b == 32i8 or b == 9i8, bs)
+
+    // RFC 9110 section 5.6.6 permits empty semicolon-delimited parameters;
+    // a nonempty parameter has a token name, '=' and a token/quoted value.
+    // Parameter values are validated, not interpreted by mediaType.
+    def validMediaParameters(bs: List[Int8]): Bool =
+        match skipOws(bs) {
+            case Nil => true
+            case 59i8 :: rest => match skipOws(rest) {
+                case Nil => true
+                case 59i8 :: tail => validMediaParameters(59i8 :: tail)
+                case nameStart :: tail =>
+                    if (not isTokenByte(nameStart))
+                        false
+                    else match List.dropWhile(isTokenByte, tail) {
+                        case 61i8 :: value => match mediaParameterTail(value) {
+                            case Some(after) => validMediaParameters(after)
+                            case None => false
+                        }
+                        case _ => false
+                    }
+            }
+            case _ => false
+        }
+
+    def mediaParameterTail(bs: List[Int8]): Option[List[Int8]] =
+        match bs {
+            case 34i8 :: rest => quotedParameterTail(rest)
+            case b :: rest =>
+                if (isTokenByte(b)) Some(List.dropWhile(isTokenByte, rest)) else None
+            case Nil => None
+        }
+
+    // Quoted strings (RFC 9110 section 5.6.4): delimiters inside the quotes
+    // are data, and a backslash escapes the next permitted byte. UTF-8 bytes
+    // outside ASCII are allowed in quoted strings as obs-text, not tokens.
+    def quotedParameterTail(bs: List[Int8]): Option[List[Int8]] =
+        match bs {
+            case 34i8 :: rest => Some(rest)
+            case 92i8 :: b :: rest =>
+                if (b == 9i8 or (b >= 32i8 and b <= 126i8) or b < 0i8)
+                    quotedParameterTail(rest)
+                else
+                    None
+            case b :: rest =>
+                if (b == 9i8 or b == 32i8 or b == 33i8 or (b >= 35i8 and b <= 91i8) or
+                    (b >= 93i8 and b <= 126i8) or b < 0i8)
+                    quotedParameterTail(rest)
+                else
+                    None
+            case Nil => None
+        }
+
+    /// True if the single, valid Content-Type is application/json or has a
+    /// subtype with a +json suffix, such as application/vnd.api+json.
     pub def isJson(r: Request): Bool =
         match mediaType(r) {
-            case Some(m) => m == "application/json" or String.endsWith(suffix = "+json", m)
+            case Some(m) => m == "application/json" or
+                (String.endsWith(suffix = "+json", m) and not String.endsWith(suffix = "/+json", m))
             case None => false
         }
 
