@@ -14,6 +14,8 @@ jobs:
         run: |
           sh scripts/test-release-preflight.sh
           sh scripts/test-fixture-tools.sh
+      - name: Test published-verifier guards (offline)
+        run: python3 scripts/test-verify-published.py
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

@@ -31,6 +31,8 @@ flix-web/
     build-consumer.sh          # runs an app mounted against both candidate packages
     resolve-flix-jar.sh         # resolves/downloads the compiler for local checks
     test-fixture-tools.sh      # verifies test fixture helpers
+    verify-published.py        # cold check of actual published releases
+    test-verify-published.py   # offline verifier guard tests
   packages/
     flix-web-core/             # public package 1
       flix.toml
@@ -109,6 +111,41 @@ core 0.7.0; integration uses the new core sources. Multipart and streaming remai
 Flix dependencies only support packages published on GitHub; there are no local-path dependencies. The standalone `flix-web-core` and `flix-web-jdk` repositories were created and their v0.2.0 packages published on 2026-12-03.
 
 Core [v0.9.0](https://github.com/eterny13/flix-web-core/releases/tag/v0.9.0) and JDK [v0.7.1](https://github.com/eterny13/flix-web-jdk/releases/tag/v0.7.1) are released. The adapter's standalone `flix check`/`test` resolve the released core v0.7.0 from GitHub. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
+
+## Verify published packages (read-only)
+
+After the intended core and JDK tags have both been released, verify their
+actual GitHub assets and tagged quickstart from a fresh temporary consumer:
+
+```sh
+python3 scripts/verify-published.py 0.9.0 0.7.1
+```
+
+Requires Python 3.11+, Java 21, Flix 0.81.0 (resolved using the existing
+compiler helper; set `FLIX_JAR` or use `--flix-jar /path/to/flix.jar`) and
+public GitHub access. No write credentials or preseeded package cache/lock
+are needed. Checks the exact resolved package pair, SHA-256 of each
+downloaded archive and manifest against GitHub release metadata and the
+resolver lock, the embedded manifest, and the tagged JDK sample's compile
+and 12 live HTTP assertions. The sample is compiled unchanged, then only
+its loopback port is changed to a dynamically allocated port for the
+HTTP check. The temporary server and consumer are cleaned up on failure
+as well as success.
+
+Arguments are explicit, matching published numeric versions (without
+the leading `v`). This verifier targets the typed-query quickstart contract
+introduced with core 0.9.0 / JDK 0.7.1. Older tags, mismatched quickstart
+dependency pins, or a changed sample contract fail explicitly rather than
+silently substituting source or declaring a different resolved pair valid.
+Read-only means no repository or release writes; this command deliberately
+compiles and runs the selected published code locally, so use only trusted
+tags. The cold published-package check is separate from candidate-mounted
+CI and the release workflow. CI runs the verifier's offline guard tests
+without downloading published packages. Run the same guards locally with:
+
+```sh
+python3 scripts/test-verify-published.py
+```
 
 ## Standalone demo
 
