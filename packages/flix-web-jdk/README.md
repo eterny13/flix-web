@@ -2,7 +2,7 @@
 
 The JDK `HttpServer` adapter for `flix-web-core`. All Java interop is confined here. Routing decisions are made by the core (`router`).
 
-## 0.8.0 (next version)
+## 0.8.0
 
 The adapter rejects a request-body read failure with JSON HTTP 400 rather
 than routing it as an empty body. A body above the configured byte limit
@@ -52,7 +52,7 @@ core 0.7.0. No core upgrade is needed.
   limit is per request, not a bound on memory used by concurrent requests.
 - `main()` runs the standalone demo on port 8080 and reads the `static/`
   directory relative to the current working directory. Applications should
-  call `serve` or `serveOn` instead.
+  call `serve`, `serveOn`, or their configurable-limit variants instead.
 
 All server functions are blocking, return `Unit` and have the `IO` effect.
 Stop the server process with Ctrl-C. The route handlers themselves are pure
@@ -61,8 +61,8 @@ The adapter has no public server handle, programmatic shutdown, or TLS setup API
 
 ## Quickstart: your own application
 
-Requires Java 21 and Flix 0.81.0. This example targets JDK 0.7.1 and core
-0.9.0; both GitHub package releases must be available to resolve these
+Requires Java 21 and Flix 0.81.0. This example targets JDK 0.8.0 and core
+0.9.1; both GitHub package releases must be available to resolve these
 dependencies. Declare core explicitly to use route groups and typed query
 helpers, and mount core as `plain` and the JDK adapter as `unrestricted`.
 
@@ -74,8 +74,8 @@ version = "0.1.0"
 flix = "0.81.0"
 
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.9.0", mount = "core", security = "plain" }
-"github:eterny13/flix-web-jdk" = { version = "0.7.1", mount = "jdk", security = "unrestricted" }
+"github:eterny13/flix-web-core" = { version = "0.9.1", mount = "core", security = "plain" }
+"github:eterny13/flix-web-jdk" = { version = "0.8.0", mount = "jdk", security = "unrestricted" }
 ```
 
 `src/Main.flix`:
@@ -140,7 +140,7 @@ curl -i 'http://127.0.0.1:8080/api/products?limit=abc' # 400, JSON error
 
 This is the adapter's own dependency declaration. Its standalone checks
 continue to use the released core 0.7.0. Consumer applications can explicitly
-declare core 0.9.0 as shown above to use newer core APIs such as route groups
+declare core 0.9.1 as shown above to use newer core APIs such as route groups
 and typed query helpers.
 The core package remains pure regardless of which server binds its routes.
 Flix dependencies are published on GitHub; there are no local-path dependencies.
