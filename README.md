@@ -64,6 +64,31 @@ GitHub Actions (`.github/workflows/ci.yml`) separates the core, source integrati
 - `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.7.0 from GitHub.
 - Mounted-consumer fixture — checks a disposable application using the actual candidate package archives as distinct mounted dependencies, including live HTTP requests through the public server entry point, typed queries, byte-exact binary/UTF-8 responses and framing headers.
 
+## Next version candidates (unreleased)
+
+- **Core 0.9.1** corrects CORS cache handling. Matched wrapped routes now vary
+  on Origin even for missing or disallowed origins, merge and deduplicate
+  existing Vary fields, and add the preflight request-method and request-header
+  dimensions for OPTIONS. Existing route and origin-allow policies are
+  unchanged; router-generated 404/405 responses still bypass route middleware.
+  JSON and form Content-Type decisions require a single syntactically valid
+  media type, while valid quoted parameters and vendor JSON subtypes remain
+  supported. Malformed/duplicate types produce 415 in the strict decoders
+  and JSON middleware.
+- **JDK 0.8.0** keeps the default 1 MiB request-body limit for existing
+  `serve` and `serveOn` calls. The additive `serveWithLimit` and
+  `serveOnWithLimit` APIs configure the maximum number of request bytes;
+  a valid empty body remains distinct from a failed read and an over-limit
+  request. Read failures do not reach route handlers; rejected body reads
+  prevent connection reuse, with 400 for failed or truncated body reads when a
+  response can be delivered and 413 for oversized bodies. Response framing
+  and the standalone core 0.7.0 dependency minimum remain unchanged.
+
+The candidate package versions are not yet released. The existing published
+quickstart pair remains Core 0.9.0 / JDK 0.7.1. The mounted-consumer fixture
+tests these changes against both freshly built candidate package archives at
+the actual HTTP boundary, including exact UTF-8 byte limits.
+
 ## Released: core 0.9.0 and JDK 0.7.1
 
 - **Core 0.9.0** adds [typed query-parameter validation](packages/flix-web-core/README.md#typed-query-parameters)

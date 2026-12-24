@@ -1,4 +1,4 @@
 [package]
-version = "0.9.0"
+version = "0.9.1"
 flix = "0.81.0"
 repository = "github:eterny13/flix-web-core"

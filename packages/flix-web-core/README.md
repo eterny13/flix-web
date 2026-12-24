@@ -5,12 +5,12 @@ The core of a thin, Ktor-style web library for Flix. It contains only pure routi
 ## What's included
 
 - `Web.Method` — `Get` / `Post` / `Put` / `Delete` / `Head` / `Options` / `Patch` plus `fromString` / `toString` / `eq`.
-- `Web.Request` — `method` / `path` / `queryParams` / `headers` / `params` / `body`. `percentDecode` decodes UTF-8 percent-encoded strings byte by byte, `parseQuery` turns `?q=flix&lang=en` into a decoded `Map`, `jsonBody` parses the body with `Util.Json`, and `jsonDecode` / `jsonDecodeStrict` decode it into a typed value through `FromJson`. `mediaType` / `isJson` read the `Content-Type` (case-insensitive, parameters ignored, `+json` accepted); `jsonDecodeStrict` additionally returns a ready-made 415 (wrong Content-Type) or 400 `{"error": ...}` response. `param` / `queryParam` / `header` retrieve a single value, and `withHeaders` / `withParams` update headers or path parameters. `cookies` / `cookie` parse the `Cookie` request header. `isForm` checks `application/x-www-form-urlencoded`, `parseForm` / `formParams` decode `+` as space plus percent-encoding, and `formDecodeStrict` returns a ready-made 415 response when the Content-Type is wrong.
+- `Web.Request` — `method` / `path` / `queryParams` / `headers` / `params` / `body`. `percentDecode` decodes UTF-8 percent-encoded strings byte by byte, `parseQuery` turns `?q=flix&lang=en` into a decoded `Map`, `jsonBody` parses the body with `Util.Json`, and `jsonDecode` / `jsonDecodeStrict` decode it into a typed value through `FromJson`. `mediaType` / `isJson` read the `Content-Type` (case-insensitive, parameter values not interpreted, `+json` accepted); `jsonDecodeStrict` additionally returns a ready-made 415 (wrong Content-Type) or 400 `{"error": ...}` response. `param` / `queryParam` / `header` retrieve a single value, and `withHeaders` / `withParams` update headers or path parameters. `cookies` / `cookie` parse the `Cookie` request header. `isForm` checks `application/x-www-form-urlencoded`, `parseForm` / `formParams` decode `+` as space plus percent-encoding, and `formDecodeStrict` returns a ready-made 415 response when the Content-Type is wrong.
 - `Web.Response` — `status` / `contentType` / `body` / `bodyBytes` / `headers`. `binary` / `binaryWithStatus` build responses with a raw byte body (static images, fonts, partial content), served without a UTF-8 round trip. `withHeader` sets a response header (case-insensitive replace), `addHeader` appends (for multiple `Set-Cookie` headers), and `header` reads one. `withCookie` / `withCookieOptions` add a validated `Set-Cookie` header. Provides `ok` / `json` (raw JSON string) / `jsonOf` (compact JSON value) / `jsonOfValue` / `createdJsonOfValue` (via `ToJson`) / `errorJson` / `badRequestJson` / `unsupportedMediaType` / `created` / `noContent` (204) / `notFound` and `methodNotAllowed` (both JSON `{"error": ...}`) / `methodNotAllowedWith` (405 plus an `Allow` header) / `notModified` (304) / `unauthorized` / `forbidden` / `internalServerError` / `redirect` plus `movedPermanently` / `found` / `seeOther` / `temporaryRedirect` / `permanentRedirect` with a `Location` header.
 - `Web.Cookie` — `CookieOptions` with safe defaults (`Path=/`, `HttpOnly`, `SameSite=Lax`) and builders (`withPath` / `withoutPath` / `withDomain` / `withMaxAge` / `withHttpOnly` / `withSecure` / `withSameSite` / `withoutSameSite`). `parse` parses a `Cookie` request header; `serialize` renders a `Set-Cookie` value and returns None for unsafe names, values, or attributes, preventing header injection.
 - `Web.Route` — `Route` (method, pattern, handler) and `router`. Segments such as `{id}` are captured into `Request.params`; a trailing `*` (e.g. `/static/*`) captures the remaining path, slashes included, as the parameter `*` (`Request.wildcard`). HEAD requests fall back to the matching GET route unless an explicit `head` route exists; the adapter omits the body on HEAD. If no route matches, it returns 404; if the path matches but the method differs, it returns 405 with an `Allow` header listing the methods the path supports (GET implies HEAD).
 - `Web.Middleware` — pure `Handler -> Handler` wrappers: `identity` / `compose` / `chain` (first is outermost) / `mapRequest` / `mapResponse` / `withResponseHeader` / `requireJson` (415 for POST/PUT/PATCH that are not JSON) / `wrapRoutes`. Route middleware wraps handlers only, so router-made 404/405 responses do not pass through it. Logging is not here (it needs IO); the adapter logs.
-- `Web.Cors` — `CorsConfig` with `defaultConfig` and builders (`withAllowOrigins` / `withAllowMethods` / `withAllowHeaders` / `withExposeHeaders` / `withAllowCredentials` / `withMaxAge` / `withoutMaxAge`). `middleware` adds CORS headers for allowed origins, answers preflight requests with 204 (or 403 when origin, method, or headers are rejected), and passes requests without `Origin` through unchanged. `apply` wraps routes and generates per-pattern OPTIONS routes without introducing a catch-all, so unknown paths still 404.
+- `Web.Cors` — `CorsConfig` with `defaultConfig` and builders (`withAllowOrigins` / `withAllowMethods` / `withAllowHeaders` / `withExposeHeaders` / `withAllowCredentials` / `withMaxAge` / `withoutMaxAge`). `middleware` adds CORS headers for allowed origins, answers preflight requests with 204 (or 403 when origin, method, or headers are rejected), and preserves the underlying response for normal requests without an allowed `Origin` (subject to the cache metadata described below). `apply` wraps routes and generates per-pattern OPTIONS routes without introducing a catch-all, so unknown paths still 404.
 - `Web.Request` also has `paramInt32` (path parameter as `Int32`) and `requireInt32Param` (ready-made 400 on failure).
 - `Web.StaticFile` — pure static-file support: `safeRelativePath` (percent-decodes and rejects `..`, absolute paths, drive letters, backslashes and NUL), `contentType` (extension -> `Content-Type`, e.g. `.html` / `.css` / `.js` / `.png`, with a charset on text types), `extension`, and an in-memory `StaticFiles` table (`file` / `lookup` / `response` / `conditionalResponse` / `fileHandler`). Each file gets a deterministic strong `etag`; `conditionalResponse` handles `If-None-Match` -> 304 (including weak and list forms) and single byte ranges on GET (`Range: bytes=start-end`, `start-`, `-suffix`) -> 206 with `Content-Range`, or 416 with `bytes */total` when unsatisfiable, plus `Accept-Ranges: bytes`. HEAD ignores Range while still supporting conditional ETag responses. Reading the disk is the adapter's job; `fileHandler` serves `GET /static/*` from the table and answers 404 for missing or unsafe paths.
 - `Web.App` — the demo route table. `GET /`, JSON `GET /health`, `GET /users/{id}`, `GET /search?q=...`, `POST /users` (201), JSON `POST /echo` (400 for malformed JSON), typed JSON `POST /users-json` (201; 400 for bad JSON; 415 unless `Content-Type` is JSON), `PUT /users/{id}` (JSON body, integer id; 200 echo, 400, or 415), `DELETE /users/{id}` (204), `GET /redirect`, `GET /set-cookie`, `GET /cookie`, `POST /form` (415 unless form-encoded), and `GET /static/*` (404 unless `appWith` was given files). Every demo response carries `X-Content-Type-Options: nosniff` through a middleware.
@@ -25,6 +25,23 @@ containing commas. Repeated `Range` field lines fall back to the full response.
 The strong ETag generated by `StaticFile.file` is now the SHA-256 digest of the
 raw file bytes; legacy rolling-hash ETags change when you upgrade, so clients
 will revalidate once. HTTP-date `If-Range` validators are not supported.
+
+## CORS cache correctness (0.9.1 candidate)
+
+The middleware adds `Vary: Origin` on all wrapped responses, including
+requests without an Origin, requests from denied origins, HEAD and 304.
+Even the default wildcard policy needs this because CORS response headers
+are not sent by the middleware when the request lacks Origin. Wrapped OPTIONS
+responses also vary by `Access-Control-Request-Method` and
+`Access-Control-Request-Headers`, including rejected and plain OPTIONS.
+Existing Vary fields are merged case-insensitively, with duplicate members
+removed and `Vary: *` preserved. Other response data and CORS policy are unchanged.
+
+This metadata is applied only to responses that pass through the middleware;
+router-generated 404/405 responses remain unchanged. Apply CORS to all routes
+where the policy is relevant, and ensure later middleware does not replace
+the resulting Vary header. See [Fetch: CORS and HTTP caches](https://fetch.spec.whatwg.org/#cors-protocol-and-http-caches)
+and [RFC 9110 §12.5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.5).
 
 ## Security
 
@@ -122,6 +139,24 @@ not reflect the raw query value in their 400 error response.
 All helpers read the existing decoded query map: duplicate keys retain their
 last value, percent escapes are decoded, and literal `+` remains `+` (unlike
 form-encoded request bodies). No query map or routing behavior changes.
+
+## Content-Type validation (0.9.1 candidate)
+
+`Web.Request.mediaType` interprets one syntactically valid Content-Type
+field, returning the lowercase type/subtype without its parameters.
+Missing, repeated (including identical values or differently cased field
+names), comma-combined and malformed fields return `None`. JSON and form
+strict decoders, and the JSON middleware for POST/PUT/PATCH, respond with
+415 to invalid or unsupported media types before decoding or handling.
+
+For example, `Application/Vnd.Api+JSON; note="a,b; c"` remains a valid JSON
+media type, whereas bare `foo+json` or a comma-combined Content-Type does
+not. The parameter syntax follows [RFC 9110 sections 5.6.4, 5.6.6 and 8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3);
+quoted delimiters and escaped quotes/backslashes are accepted. Validation
+covers field syntax, not IANA registration or media-type-specific parameter
+semantics (including duplicate parameter names or charset values); body
+decoding remains unchanged. The generic first-value `Web.Request.header`
+accessor is unchanged.
 
 ## Running it
 

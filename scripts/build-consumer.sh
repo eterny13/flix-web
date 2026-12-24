@@ -79,17 +79,22 @@ cat > src/Main.flix <<'FLIX'
 use core::Web.Route.{Route, get, post, group}
 use core::Web.Response.{ok, mk, binary, addHeader}
 use core::Web.Request.{queryParam, body, optionalInt32QueryParam, optionalBoolQueryParam}
+use core::Web.Cors.{apply => corsApply, defaultConfig, withAllowOrigins}
+use core::Web.Middleware.requireJson
 use jdk::serve
 use jdk::serveOn
+use jdk::serveOnWithLimit
+use jdk::serveWithLimit
 
 def routes(): List[Route] =
-    group("/api",
+    List.append(group("/api",
         get("/health", _ -> ok("mounted-consumer-ready")) ::
         get("/query", req -> ok(
             Option.getWithDefault("", queryParam("q", req)) + "/" +
             Option.getWithDefault("", queryParam("lang", req)))) ::
         get("/utf8", _ -> ok("日本語")) ::
         post("/echo", req -> ok(body(req))) ::
+        post("/strict-json", requireJson()(req -> ok(body(req)))) ::
         get("/binary", _ -> binary("application/octet-stream", 0i8 :: 127i8 :: -1i8 :: Nil)) ::
         get("/headers", _ -> addHeader("Set-Cookie", "b=2", addHeader("Set-Cookie", "a=1", ok("cookies")))) ::
         get("/empty", _ -> ok("")) ::
@@ -105,13 +110,23 @@ def routes(): List[Route] =
         }) ::
         get("/no-content", _ -> mk(204, "text/plain", "must-not-leak")) ::
         get("/reset-content", _ -> mk(205, "text/plain", "must-not-leak")) ::
-        get("/not-modified", _ -> mk(304, "text/plain", "must-not-leak")) :: Nil)
+        get("/not-modified", _ -> mk(304, "text/plain", "must-not-leak")) :: Nil),
+        corsApply(withAllowOrigins("https://allowed.example" :: Nil, defaultConfig()),
+            get("/api/cors", _ ->
+                addHeader("vArY", "Accept-Language, origin",
+                    addHeader("Vary", "Accept-Encoding", ok("cors")))) ::
+            get("/api/cors/bare", _ -> ok("bare")) ::
+            get("/api/cors/star", _ -> addHeader("Vary", "*", ok("star"))) ::
+            get("/api/cors/not-modified", _ ->
+                addHeader("Vary", "Accept-Encoding", mk(304, "text/plain", ""))) :: Nil))
 
-// Compile against both documented entry points. Only the loopback/ephemeral
-// variant is run in the fixture so that CI cannot conflict with another app.
+// Compile against all documented server entry points. Only the loopback/
+// ephemeral configurable-limit variant is run to avoid port conflicts.
 pub def serveWithDefaults(): Unit \ IO = serve(8080, routes())
+pub def serveOnWithDefaults(): Unit \ IO = serveOn("127.0.0.1", 8080, routes())
+pub def serveWithConfiguredLimit(): Unit \ IO = serveWithLimit(8080, 64, routes())
 
-def main(): Unit \ IO = serveOn("127.0.0.1", 0, routes())
+def main(): Unit \ IO = serveOnWithLimit("127.0.0.1", 0, 64, routes())
 FLIX
 
 echo "=== Mounted consumer compile ==="
@@ -242,11 +257,12 @@ expect_length 0
 check GET /api/not-modified 304 ''
 
 head_request() {
+    path="$1"; shift
     head_code="$(curl -sS --noproxy '*' --connect-timeout 2 --max-time 5 \
         --head -D headers.txt -o /dev/null -w '%{http_code}' \
-        "http://127.0.0.1:$PORT$1")"
+        "$@" "http://127.0.0.1:$PORT$path")"
     if [ "$head_code" != 200 ]; then
-        echo "FAIL: HEAD $1 -> $head_code" >&2
+        echo "FAIL: HEAD $path -> $head_code" >&2
         exit 1
     fi
 }
@@ -276,5 +292,114 @@ check GET '/api/products?limit=%32%35&archived=true' 200 'limit=25; archived=tru
 check GET '/api/products?limit=oops' 400 "{\"error\":\"invalid query parameter 'limit': expected an integer\"}"
 check GET '/api/products?limit=2147483648' 400 "{\"error\":\"invalid query parameter 'limit': expected an integer\"}"
 check GET '/api/products?archived=yes' 400 "{\"error\":\"invalid query parameter 'archived': expected true or false\"}"
+
+# Vary names are case-insensitive list members; check their exact set and
+# absence of duplicates without depending on field-line or member ordering.
+expect_vary() {
+    actual="$(awk 'tolower($0) ~ /^vary:/ {
+        sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, "")
+        n=split($0,a,",")
+        for(i=1;i<=n;i++) {
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i])
+            if (a[i] != "") print tolower(a[i])
+        }
+    }' headers.txt | LC_ALL=C sort)"
+    expected="$(printf '%s\n' "$@" | LC_ALL=C sort)"
+    if [ "$actual" != "$expected" ]; then
+        echo "FAIL: expected Vary fields '$expected'; actual '$actual'" >&2
+        cat headers.txt >&2
+        exit 1
+    fi
+}
+expect_allowed_origin() {
+    if ! tr -d '\r' < headers.txt | grep -qi '^Access-Control-Allow-Origin: https://allowed[.]example$'; then
+        echo "FAIL: missing configured allow-origin response" >&2
+        cat headers.txt >&2
+        exit 1
+    fi
+}
+expect_no_allowed_origin() {
+    if grep -qi '^Access-Control-Allow-Origin:' headers.txt; then
+        echo "FAIL: unexpectedly emitted allow-origin response" >&2
+        cat headers.txt >&2
+        exit 1
+    fi
+}
+check GET /api/cors 200 cors -H 'Origin: https://allowed.example'
+expect_allowed_origin
+expect_vary accept-encoding accept-language origin
+check GET /api/cors/bare 200 bare
+expect_no_allowed_origin
+expect_vary origin
+check GET /api/cors/bare 200 bare -H 'Origin: https://denied.example'
+expect_no_allowed_origin
+expect_vary origin
+check GET /api/cors/star 200 star -H 'Origin: https://allowed.example'
+expect_allowed_origin
+expect_vary '*'
+head_request /api/cors/bare -H 'Origin: https://denied.example'
+expect_no_allowed_origin
+expect_vary origin
+echo "OK: HEAD /api/cors/bare -> 200 with Vary"
+check GET /api/cors/not-modified 304 ''
+expect_no_allowed_origin
+expect_vary accept-encoding origin
+check OPTIONS /api/cors/bare 204 ''
+expect_no_allowed_origin
+expect_vary origin access-control-request-method access-control-request-headers
+check OPTIONS /api/cors/bare 204 '' -H 'Origin: https://allowed.example' \
+    -H 'Access-Control-Request-Method: GET' -H 'Access-Control-Request-Headers: content-type'
+expect_allowed_origin
+expect_vary origin access-control-request-method access-control-request-headers
+check OPTIONS /api/cors/bare 403 '{"error":"CORS origin not allowed"}' \
+    -H 'Origin: https://denied.example' -H 'Access-Control-Request-Method: GET'
+expect_no_allowed_origin
+expect_vary origin access-control-request-method access-control-request-headers
+expect_no_vary() {
+    if grep -qi '^Vary:' headers.txt; then
+        echo "FAIL: router-generated errors unexpectedly gained Vary" >&2
+        cat headers.txt >&2
+        exit 1
+    fi
+}
+check GET /api/cors/missing 404 '{"error":"Not Found"}' -H 'Origin: https://allowed.example'
+expect_no_vary
+check DELETE /api/cors/bare 405 '{"error":"Method Not Allowed"}' -H 'Origin: https://allowed.example'
+expect_no_vary
+
+# Exercise the strict media-type decision at the actual Java HTTP boundary.
+# A valid vendor JSON type (including quoted separators) must still route;
+# malformed types and singleton ambiguity must fail before the route.
+json='{"name":"alice"}'
+unsupported='{"error":"unsupported media type: expected application/json"}'
+check POST /api/strict-json 200 "$json" --data-binary "$json" \
+    -H 'Content-Type: Application/Vnd.Acme+Json; profile="a;b,c"'
+check POST /api/strict-json 200 "$json" --data-binary "$json" \
+    -H 'Content-Type: application/json;'
+check POST /api/strict-json 415 "$unsupported" --data-binary "$json" \
+    -H 'Content-Type: nonsense+json'
+check POST /api/strict-json 415 "$unsupported" --data-binary "$json" \
+    -H 'Content-Type: application/json, text/plain'
+check POST /api/strict-json 415 "$unsupported" --data-binary "$json" \
+    -H 'Content-Type: application/json' -H 'Content-Type: text/plain'
+check POST /api/strict-json 415 "$unsupported" --data-binary "$json" \
+    -H 'Content-Type: application/json' -H 'Content-Type: application/json'
+check POST /api/strict-json 415 "$unsupported" --data-binary "$json" \
+    -H 'Content-Type: application/json; broken'
+
+# The externally mounted configurable-limit API counts UTF-8 wire bytes,
+# accepts empty/at-limit bodies, rejects over-limit bodies without routing,
+# and leaves the server available to a subsequent HTTP request.
+at_limit="$(printf '%061d' 0)日"
+over_limit="$(printf '%062d' 0)日"
+check POST /api/echo 200 '' --data-binary ''
+check POST /api/echo 200 "$at_limit" --data-binary "$at_limit"
+check POST /api/echo 413 '{"error":"payload too large"}' --data-binary "$over_limit"
+if ! tr -d '\r' < headers.txt | grep -qi '^Connection: close$'; then
+    echo "FAIL: over-limit request must not leave this connection reusable" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+check GET /api/health 200 mounted-consumer-ready
 
 echo "=== mounted consumer: ALL OK ==="
