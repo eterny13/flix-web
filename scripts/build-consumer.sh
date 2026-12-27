@@ -75,18 +75,23 @@ flix = "0.81.0"
 "github:eterny13/flix-web-core" = { version = "$CORE_VERSION", mount = "core", security = "plain" }
 "github:eterny13/flix-web-jdk" = { version = "$JDK_VERSION", mount = "jdk", security = "unrestricted" }
 EOF
+mkdir assets
+printf 'asset-data' > assets/hello.txt
+printf 'SECRET=1' > assets/.env
 cat > src/Main.flix <<'FLIX'
 use core::Web.Route.{Route, get, post, group}
-use core::Web.Response.{ok, mk, binary, addHeader}
-use core::Web.Request.{queryParam, body, optionalInt32QueryParam, optionalBoolQueryParam}
-use core::Web.Cors.{apply => corsApply, defaultConfig, withAllowOrigins}
+use core::Web.Response.{ok, mk, binary, addHeader, withHeader, clearCookie}
+use core::Web.Request.{queryParam, body, optionalInt32QueryParam, optionalBoolQueryParam, formDecodeStrict, requireFormField, optionalInt32FormField, optionalBoolFormField}
+use core::Web.Cors.{apply => corsApply, defaultConfig, withAllowOrigins, withAllowHeaders}
 use core::Web.Middleware.requireJson
+use core::Web.StaticFile.{StaticFiles, fileHandler}
+use jdk::loadStaticDir
 use jdk::serve
 use jdk::serveOn
 use jdk::serveOnWithLimit
 use jdk::serveWithLimit
 
-def routes(): List[Route] =
+def routes(files: StaticFiles): List[Route] =
     List.append(group("/api",
         get("/health", _ -> ok("mounted-consumer-ready")) ::
         get("/query", req -> ok(
@@ -95,6 +100,22 @@ def routes(): List[Route] =
         get("/utf8", _ -> ok("日本語")) ::
         post("/echo", req -> ok(body(req))) ::
         post("/strict-json", requireJson()(req -> ok(body(req)))) ::
+        post("/form", req -> match formDecodeStrict(req) {
+            case Err(r) => r
+            case Ok(form) => match requireFormField("name", form) {
+                case Err(r) => r
+                case Ok(name) => match optionalInt32FormField("count", form) {
+                    case Err(r) => r
+                    case Ok(count) => match optionalBoolFormField("agree", form) {
+                        case Err(r) => r
+                        case Ok(agree) => ok("${name}/${Option.getWithDefault(1, count)}/${Option.getWithDefault(false, agree)}")
+                    }
+                }
+            }
+        }) ::
+        get("/logout", _ -> clearCookie("session", ok("logged-out"))) ::
+        get("/bad-header", _ -> withHeader("X-Bad", "ok\r\n X-Evil: 1", ok("nope"))) ::
+        get("/assets/*", fileHandler(files)) ::
         get("/binary", _ -> binary("application/octet-stream", 0i8 :: 127i8 :: -1i8 :: Nil)) ::
         get("/headers", _ -> addHeader("Set-Cookie", "b=2", addHeader("Set-Cookie", "a=1", ok("cookies")))) ::
         get("/empty", _ -> ok("")) ::
@@ -111,7 +132,7 @@ def routes(): List[Route] =
         get("/no-content", _ -> mk(204, "text/plain", "must-not-leak")) ::
         get("/reset-content", _ -> mk(205, "text/plain", "must-not-leak")) ::
         get("/not-modified", _ -> mk(304, "text/plain", "must-not-leak")) :: Nil),
-        corsApply(withAllowOrigins("https://allowed.example" :: Nil, defaultConfig()),
+        corsApply(withAllowHeaders("Content-Type" :: Nil, withAllowOrigins("https://allowed.example" :: Nil, defaultConfig())),
             get("/api/cors", _ ->
                 addHeader("vArY", "Accept-Language, origin",
                     addHeader("Vary", "Accept-Encoding", ok("cors")))) ::
@@ -122,11 +143,11 @@ def routes(): List[Route] =
 
 // Compile against all documented server entry points. Only the loopback/
 // ephemeral configurable-limit variant is run to avoid port conflicts.
-pub def serveWithDefaults(): Unit \ IO = serve(8080, routes())
-pub def serveOnWithDefaults(): Unit \ IO = serveOn("127.0.0.1", 8080, routes())
-pub def serveWithConfiguredLimit(): Unit \ IO = serveWithLimit(8080, 64, routes())
+pub def serveWithDefaults(): Unit \ IO = serve(8080, routes(Map.empty()))
+pub def serveOnWithDefaults(): Unit \ IO = serveOn("127.0.0.1", 8080, routes(Map.empty()))
+pub def serveWithConfiguredLimit(): Unit \ IO = serveWithLimit(8080, 64, routes(Map.empty()))
 
-def main(): Unit \ IO = serveOnWithLimit("127.0.0.1", 0, 64, routes())
+def main(): Unit \ IO = serveOnWithLimit("127.0.0.1", 0, 64, routes(loadStaticDir("assets")))
 FLIX
 
 echo "=== Mounted consumer compile ==="
@@ -400,6 +421,65 @@ if ! tr -d '\r' < headers.txt | grep -qi '^Connection: close$'; then
     cat headers.txt >&2
     exit 1
 fi
+
+# Exercise 0.10.0 / 0.9.0 features across the mounted package boundary.
+check GET /api/assets/hello.txt 200 'asset-data'
+check GET /api/assets/hello.txt 200 'asset-data' -H 'If-None-Match: garbage, "nope"'
+check GET /api/assets/hello.txt 206 'asset-data' -H 'Range: bytes=0-9999999999'
+check GET /api/assets/hello.txt 416 '{"error":"range not satisfiable"}' -H 'Range: bytes=9999999999-'
+check GET /api/assets/.env 200 'SECRET=1'
+if ! tr -d '\r' < headers.txt | grep -qi '^Content-Type: application/octet-stream$'; then
+    echo "FAIL: dotfile .env should use application/octet-stream" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+
+check POST /api/form 200 'alice/3/true' \
+    -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data-binary '&name=alice&&count=3&agree=true&'
+check POST /api/form 400 "{\"error\":\"invalid form field 'count': expected an integer\"}" \
+    -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data-binary 'name=alice&count=bad'
+check POST /api/form 415 '{"error":"unsupported media type: expected application/x-www-form-urlencoded"}' \
+    -H 'Content-Type: text/plain' \
+    --data-binary 'name=alice'
+check GET /api/logout 200 'logged-out'
+if ! tr -d '\r' < headers.txt | grep -qi '^Set-Cookie: session=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly$'; then
+    echo "FAIL: clearCookie did not emit Max-Age=0 Set-Cookie" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+
+# CORS multi-line header and duplicate Origin hardening over live HTTP.
+check OPTIONS /api/cors/bare 403 '{"error":"CORS preflight rejected"}' \
+    -H 'Origin: https://allowed.example' \
+    -H 'Access-Control-Request-Method: GET' \
+    -H 'Access-Control-Request-Headers: content-type' \
+    -H 'Access-Control-Request-Headers: x-denied'
+check OPTIONS /api/cors/bare 403 '{"error":"CORS origin not allowed"}' \
+    -H 'Origin: https://allowed.example' \
+    -H 'Origin: https://denied.example' \
+    -H 'Access-Control-Request-Method: GET'
+check GET /api/cors/bare 200 bare \
+    -H 'Origin: https://allowed.example' \
+    -H 'Origin: https://denied.example'
+expect_no_allowed_origin
+expect_vary origin
+
+# Fail-closed 500 on obs-fold header and 501 on unrecognized HTTP method.
+check GET /api/bad-header 500 '{"error":"Internal Server Error"}'
+if ! tr -d '\r' < headers.txt | grep -qi '^Connection: close$' || grep -qi '^X-Evil:' headers.txt; then
+    echo "FAIL: bad response header must return 500 with Connection: close and no leak" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+check TRACE /api/health 501 '{"error":"Not Implemented"}'
+if ! tr -d '\r' < headers.txt | grep -qi '^Connection: close$'; then
+    echo "FAIL: unrecognized method must return 501 with Connection: close" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+
 check GET /api/health 200 mounted-consumer-ready
 
 echo "=== mounted consumer: ALL OK ==="

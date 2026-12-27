@@ -181,3 +181,56 @@ def testCorsCacheWildcardCredentialsAndExplicitHead(): Unit \ Assert =
         };
         assertEq(expected = credentials, Web.Response.header("Access-Control-Allow-Credentials", res))
     }, corsCacheOrigins())
+
+@Test
+def testCorsRejectsDuplicateOriginAndMethodAndMultiLineHeaders(): Unit \ Assert =
+    let cfg = Web.Cors.withAllowHeaders("Content-Type" :: Nil, corsCacheConfig());
+    let routes = Web.Cors.apply(cfg, get("/resource", _ -> Web.Response.ok("ok")) :: Nil);
+    // Duplicate Origin lines: normal request omits ACAO with Vary; preflight 403.
+    let dupOriginGet = Web.Request.withHeaders(
+        Map.singleton("Origin", corsCacheAllowedOrigin() :: corsCacheDeniedOrigin() :: Nil),
+        Web.Request.mk(Get, "/resource", Map.empty(), ""));
+    let getRes = router(routes, dupOriginGet);
+    assertEq(expected = 200, Web.Response.status(getRes));
+    assertEq(expected = None, Web.Response.header("Access-Control-Allow-Origin", getRes));
+    assertEq(expected = Some("Origin"), Web.Response.header("Vary", getRes));
+    let dupOriginPre = Web.Request.withHeaders(
+        Map.insert("Access-Control-Request-Method", "GET" :: Nil,
+            Map.singleton("Origin", corsCacheAllowedOrigin() :: corsCacheDeniedOrigin() :: Nil)),
+        Web.Request.mk(Options, "/resource", Map.empty(), ""));
+    let preOriginRes = router(routes, dupOriginPre);
+    assertEq(expected = 403, Web.Response.status(preOriginRes));
+    assertEq(expected = corsCachePreflightVary() :: Nil, corsCacheVaryValues(preOriginRes));
+    // Duplicate Access-Control-Request-Method lines: 403.
+    let dupMethodPre = Web.Request.withHeaders(
+        Map.insert("Access-Control-Request-Method", "GET" :: "POST" :: Nil,
+            Map.singleton("Origin", corsCacheAllowedOrigin() :: Nil)),
+        Web.Request.mk(Options, "/resource", Map.empty(), ""));
+    assertEq(expected = 403, Web.Response.status(router(routes, dupMethodPre)));
+    // Multi-line Access-Control-Request-Headers with disallowed header on second line: 403.
+    let multiLineDenied = Web.Request.withHeaders(
+        Map.insert("Access-Control-Request-Headers", "content-type" :: "x-denied" :: Nil,
+            Map.insert("Access-Control-Request-Method", "GET" :: Nil,
+                Map.singleton("Origin", corsCacheAllowedOrigin() :: Nil))),
+        Web.Request.mk(Options, "/resource", Map.empty(), ""));
+    assertEq(expected = 403, Web.Response.status(router(routes, multiLineDenied)));
+    // Invalid non-token header name in Access-Control-Request-Headers: 403.
+    let badToken = corsCachePreflight("/resource", corsCacheAllowedOrigin(), "GET", Some("bad header"));
+    assertEq(expected = 403, Web.Response.status(router(routes, badToken)));
+    // Wildcard allowHeaders echoes deduplicated headers across all lines.
+    let wildcardCfg = Web.Cors.withAllowHeaders("*" :: Nil, Web.Cors.withAllowCredentials(true, corsCacheConfig()));
+    let wildcardRoutes = Web.Cors.apply(wildcardCfg, get("/resource", _ -> Web.Response.ok("ok")) :: Nil);
+    let multiLineEcho = Web.Request.withHeaders(
+        Map.insert("Access-Control-Request-Headers", "X-One, content-type" :: "CONTENT-TYPE, X-Two" :: Nil,
+            Map.insert("Access-Control-Request-Method", "GET" :: Nil,
+                Map.singleton("Origin", corsCacheAllowedOrigin() :: Nil))),
+        Web.Request.mk(Options, "/resource", Map.empty(), ""));
+    let echoRes = router(wildcardRoutes, multiLineEcho);
+    assertEq(expected = 204, Web.Response.status(echoRes));
+    assertEq(expected = Some("X-One, content-type, X-Two"),
+        Web.Response.header("Access-Control-Allow-Headers", echoRes));
+    // Wildcard allowHeaders with credentials enabled and no request headers omits "*".
+    let noReqHeaders = corsCachePreflight("/resource", corsCacheAllowedOrigin(), "GET", None);
+    let noReqRes = router(wildcardRoutes, noReqHeaders);
+    assertEq(expected = 204, Web.Response.status(noReqRes));
+    assertEq(expected = None, Web.Response.header("Access-Control-Allow-Headers", noReqRes))
