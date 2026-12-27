@@ -6,17 +6,18 @@ It follows the officially recommended two-package split. The core stays `plain`,
 
 | Package | Contents | Security |
 |---|---|---|
-| `packages/flix-web-core` | `Request` / `Response` / `Route` types, pure router, cookies, forms, CORS, redirects/errors, path, query, JSON, and static files | `plain` |
-| `packages/flix-web-jdk` | JDK `HttpServer` adapter; `serve` / `serveOn` and configurable request limits via `serveWithLimit` / `serveOnWithLimit` | `unrestricted` (your own code is always treated this way) |
+| `packages/flix-web-core` | `Request` / `Response` / `Route` types, pure router, cookies, forms, typed query/form helpers, CORS, redirects/errors, path, query, JSON, and static files | `plain` |
+| `packages/flix-web-jdk` | JDK `HttpServer` adapter; `serve` / `serveOn`, configurable request limits via `serveWithLimit` / `serveOnWithLimit`, and `loadStaticDir` | `unrestricted` (your own code is always treated this way) |
 
 ## Use it from your Flix application
 
 See the [JDK consumer quickstart](packages/flix-web-jdk/README.md#quickstart-your-own-application)
 for a complete manifest and a loopback-only HTTP server with grouped routes
-and typed query parameters. The example uses the published core 0.9.1 and
-JDK 0.8.0. The standalone adapter continues to declare core 0.7.0; applications
-explicitly select core 0.8.0 or later for route groups and 0.9.0 or later for
-typed query helpers and strong-ETag `If-Range` handling. Route handlers remain pure.
+and typed query parameters. The example uses the published core 0.10.0 and
+JDK 0.9.0. The standalone adapter continues to declare core 0.7.0; applications
+explicitly select core 0.8.0 or later for route groups, 0.9.0 or later for
+typed query helpers and strong-ETag `If-Range` handling, and 0.10.0 or later
+for typed form-field helpers. Route handlers remain pure.
 
 ## Layout
 
@@ -64,7 +65,33 @@ GitHub Actions (`.github/workflows/ci.yml`) separates the core, source integrati
 - `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.7.0 from GitHub.
 - Mounted-consumer fixture — checks a disposable application using the actual candidate package archives as distinct mounted dependencies, including live HTTP requests through the public server entry point, typed queries, byte-exact binary/UTF-8 responses and framing headers.
 
-## Released: core 0.9.1 and JDK 0.8.0
+## Released: core 0.10.0 and JDK 0.9.0
+
+- **Core 0.10.0** adds typed form-field validation helpers, multi-value
+  `Request.headerValues` / `Response.headerValues`, `Response.withoutHeader`,
+  `Response.notImplemented` (501), `Middleware.withDefaultResponseHeader`, and
+  cookie-clearing helpers (`Cookie.expireOptions`, `Response.clearCookie`,
+  `Response.clearCookieWithOptions`). It fixes RFC 6265 `cookie-octet`
+  (`]` allowed, `\` rejected), tightens `Path` and `Domain` validation,
+  skips empty `&`-segments in query/form parsing, treats CORS `Origin` and
+  `Access-Control-Request-Method` as singletons while validating all
+  `Access-Control-Request-Headers` lines, fixes single-dot hidden filename
+  extensions, enforces strict `1*DIGIT` / syntax-before-satisfiability /
+  `> Int32.MAX_VALUE` `Range` handling, and validates `If-None-Match` lists
+  strictly on GET/HEAD only.
+- **JDK 0.9.0** exports `loadStaticDir` (symlink-first check, safe stream
+  cleanup, and empty fallback on invalid/unreadable paths), adds fail-closed
+  `500` validation for outbound statuses outside `200..599` (including interim
+  `1xx`), invalid/empty `Content-Type`, invalid header names, and
+  CRLF/`obs-fold`/CTL/non-ASCII header values, returns JSON `501 Not Implemented`
+  with `Connection: close` for unrecognized HTTP methods, and sanitizes access
+  logs using the raw percent-encoded URI path with ASCII control bytes stripped.
+
+The mounted-consumer fixture tests these changes across both freshly built
+package archives at the actual HTTP boundary, and the published pair passes
+the cold published-package verifier.
+
+## Previous release: core 0.9.1 and JDK 0.8.0
 
 - **Core 0.9.1** corrects CORS cache handling. Matched wrapped routes now vary
   on Origin even for missing or disallowed origins, merge and deduplicate
@@ -134,7 +161,7 @@ core 0.7.0; integration uses the new core sources. Multipart and streaming remai
 
 Flix dependencies only support packages published on GitHub; there are no local-path dependencies. The standalone `flix-web-core` and `flix-web-jdk` repositories were created and their v0.2.0 packages published on 2026-12-03.
 
-Core [v0.9.1](https://github.com/eterny13/flix-web-core/releases/tag/v0.9.1) and JDK [v0.8.0](https://github.com/eterny13/flix-web-jdk/releases/tag/v0.8.0) are released. The adapter's standalone `flix check`/`test` resolve the released core v0.7.0 from GitHub. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
+Core [v0.10.0](https://github.com/eterny13/flix-web-core/releases/tag/v0.10.0) and JDK [v0.9.0](https://github.com/eterny13/flix-web-jdk/releases/tag/v0.9.0) are released. The adapter's standalone `flix check`/`test` resolve the released core v0.7.0 from GitHub. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
 
 ## Verify published packages (read-only)
 
@@ -142,7 +169,7 @@ After the intended core and JDK tags have both been released, verify their
 actual GitHub assets and tagged quickstart from a fresh temporary consumer:
 
 ```sh
-python3 scripts/verify-published.py 0.9.1 0.8.0
+python3 scripts/verify-published.py 0.10.0 0.9.0
 ```
 
 Requires Python 3.11+, Java 21, Flix 0.81.0 (resolved using the existing
