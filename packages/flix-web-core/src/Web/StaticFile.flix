@@ -66,11 +66,16 @@ pub mod Web.StaticFile {
 
     /// Returns the extension of `fileName` in lowercase, without the dot.
     /// "index.html" gives "html", "img/a.tar.gz" gives "gz",
-    /// and a name without an extension gives "".
+    /// ".eslintrc.json" gives "json", while ".gitignore" and names without
+    /// an extension give "".
     pub def extension(fileName: String): String =
-        match List.reverse(String.splitOn(substr = ".", lastSegment(fileName))) {
-            case ext :: _ :: _ => String.toLowerCase(ext)
-            case _ => ""
+        match String.splitOn(substr = ".", lastSegment(fileName)) {
+            case _ :: Nil => ""
+            case "" :: _ :: Nil => ""
+            case parts => match List.reverse(parts) {
+                case ext :: _ => String.toLowerCase(ext)
+                case Nil => ""
+            }
         }
 
     /// Returns the last "/"-separated segment of `path`.
@@ -171,7 +176,7 @@ pub mod Web.StaticFile {
     /// Serves `rawPath` with conditional-GET and single byte-range
     /// support:
     ///
-    /// - If-None-Match matching the file ETag gives 304 (no body).
+    /// - On GET or HEAD, If-None-Match matching the file ETag gives 304 (no body).
     /// - On GET, a valid single "bytes=start-end", "bytes=start-", or
     ///   "bytes=-suffix" Range gives 206 with the requested slice and
     ///   Content-Range. An unsatisfiable range gives 416 with
@@ -187,7 +192,10 @@ pub mod Web.StaticFile {
             case None => Response.notFound()
             case Some(f) =>
                 let tag = etag(f);
-                if (List.exists(inm -> etagMatches(inm, tag), requestHeaderValues("If-None-Match", req)))
+                let isGetOrHead =
+                    Web.Method.eq(Web.Request.method(req), Web.Method.Get) or
+                    Web.Method.eq(Web.Request.method(req), Web.Method.Head);
+                if (isGetOrHead and ifNoneMatch(Web.Request.headerValues("If-None-Match", req), tag))
                     Response.withHeader("ETag", tag,
                         Response.withHeader("Accept-Ranges", "bytes", Response.notModified()))
                 else
@@ -201,21 +209,11 @@ pub mod Web.StaticFile {
             Response.withHeader("Accept-Ranges", "bytes",
                 Response.binary(fileContentType(f), fileBody(f))))
 
-    /// Collects all values case-insensitively. Repeated field lines are
-    /// meaningful for If-None-Match and ambiguous for single-range handling.
-    def requestHeaderValues(name: String, req: Request): List[String] =
-        let lower = String.toLowerCase(name);
-        List.foldLeft((acc, kv) -> match kv {
-            case (k, vs) =>
-                if (String.toLowerCase(k) == lower) List.append(acc, vs)
-                else acc
-        }, Nil, Map.toList(Web.Request.headers(req)))
-
     /// RFC 9110 section 13.1.5: a failed If-Range condition suppresses
     /// Range. This table has no Last-Modified validator; use strong ETag
     /// comparison only, rejecting weak and repeated validators.
     def ifRangeMatches(req: Request, tag: String): Bool =
-        match requestHeaderValues("If-Range", req) {
+        match Web.Request.headerValues("If-Range", req) {
             case Nil => true
             case raw :: Nil => isStrongEtag(tag) and String.trim(raw) == tag
             case _ => false
@@ -243,7 +241,7 @@ pub mod Web.StaticFile {
         if (not Web.Method.eq(Web.Request.method(req), Web.Method.Get) or not ifRangeMatches(req, etag(f)))
             fullResponse(f)
         else
-            let value = match requestHeaderValues("Range", req) {
+            let value = match Web.Request.headerValues("Range", req) {
                 case raw :: Nil => Some(raw)
                 case _ => None
             };
@@ -273,15 +271,17 @@ pub mod Web.StaticFile {
         }
 
     /// Classifies a Range header value for a file of `total` bytes.
+    /// Trims only HTTP OWS (SP/HTAB) around the field value; no whitespace
+    /// is permitted around the hyphen or inside byte positions.
     def classifyRange(value: Option[String], total: Int32): RangeOutcome =
         match value {
             case None => RangeOutcome.NoRange
             case Some(v) =>
-                let s = String.trim(v);
+                let s = trimOws(v);
                 if (not String.startsWith(prefix = "bytes=", s))
                     RangeOutcome.IgnoredRange
                 else
-                    let spec = String.trim(String.slice(start = 6, end = String.length(s), s));
+                    let spec = String.slice(start = 6, end = String.length(s), s);
                     if (String.contains(substr = ",", spec))
                         RangeOutcome.IgnoredRange
                     else
@@ -291,9 +291,7 @@ pub mod Web.StaticFile {
     /// Parses "start-end", "start-", or "-suffix" after "bytes=".
     def parseRangeSpec(spec: String, total: Int32): RangeOutcome =
         match String.splitOn(substr = "-", spec) {
-            case startRaw :: endRaw :: Nil =>
-                let startS = String.trim(startRaw);
-                let endS = String.trim(endRaw);
+            case startS :: endS :: Nil =>
                 if (String.isEmpty(startS))
                     parseSuffixRange(endS, total)
                 else
@@ -303,59 +301,126 @@ pub mod Web.StaticFile {
 
     /// Parses a suffix range such as "-3" (the last 3 bytes).
     def parseSuffixRange(endS: String, total: Int32): RangeOutcome =
-        match Int32.fromString(endS) {
-            case None => RangeOutcome.IgnoredRange
-            case Some(suffix) =>
-                if (suffix <= 0 or total <= 0)
-                    RangeOutcome.UnsatisfiableRange
-                else
-                    RangeOutcome.PartialRange(Int32.max(0, total - suffix), total - 1)
-        }
+        if (not isAsciiDigits(endS))
+            RangeOutcome.IgnoredRange
+        else if (isAllZeros(endS) or total <= 0)
+            RangeOutcome.UnsatisfiableRange
+        else
+            match Int32.fromString(endS) {
+                case Some(suffix) => RangeOutcome.PartialRange(Int32.max(0, total - suffix), total - 1)
+                case None => RangeOutcome.PartialRange(0, total - 1)
+            }
 
     /// Parses a range with an explicit start such as "0-3" or "5-".
+    /// Full syntax (1*DIGIT and last-pos >= first-pos) is validated before
+    /// comparing against `total`, so invalid ranges return IgnoredRange.
     def parseStartRange(startS: String, endS: String, total: Int32): RangeOutcome =
-        match Int32.fromString(startS) {
-            case None => RangeOutcome.IgnoredRange
-            case Some(start) =>
-                if (start < 0)
-                    RangeOutcome.IgnoredRange
-                else if (start >= total)
-                    RangeOutcome.UnsatisfiableRange
-                else if (String.isEmpty(endS))
-                    RangeOutcome.PartialRange(start, total - 1)
-                else
-                    match Int32.fromString(endS) {
-                        case None => RangeOutcome.IgnoredRange
-                        case Some(rawEnd) =>
-                            if (rawEnd < start)
-                                RangeOutcome.IgnoredRange
-                            else
-                                RangeOutcome.PartialRange(start, Int32.min(rawEnd, total - 1))
-                    }
+        if (not isAsciiDigits(startS))
+            RangeOutcome.IgnoredRange
+        else if (not String.isEmpty(endS) and (not isAsciiDigits(endS) or compareAsciiDecimal(endS, startS) < 0))
+            RangeOutcome.IgnoredRange
+        else if (total <= 0)
+            RangeOutcome.UnsatisfiableRange
+        else
+            match Int32.fromString(startS) {
+                case None => RangeOutcome.UnsatisfiableRange
+                case Some(start) =>
+                    if (start >= total)
+                        RangeOutcome.UnsatisfiableRange
+                    else if (String.isEmpty(endS))
+                        RangeOutcome.PartialRange(start, total - 1)
+                    else
+                        match Int32.fromString(endS) {
+                            case None => RangeOutcome.PartialRange(start, total - 1)
+                            case Some(rawEnd) => RangeOutcome.PartialRange(start, Int32.min(rawEnd, total - 1))
+                        }
+            }
+
+    /// True if `s` is non-empty and consists solely of ASCII digits ('0'-'9').
+    def isAsciiDigits(s: String): Bool =
+        let bs = Vector.toList(String.toBytes(s));
+        not List.isEmpty(bs) and List.forAll(b -> b >= 48i8 and b <= 57i8, bs)
+
+    /// True if a non-empty ASCII digit string represents zero.
+    def isAllZeros(s: String): Bool =
+        let bs = Vector.toList(String.toBytes(s));
+        not List.isEmpty(bs) and List.forAll(b -> b == 48i8, bs)
+
+    /// Compares two non-empty ASCII digit strings numerically without overflow.
+    def compareAsciiDecimal(a: String, b: String): Int32 =
+        let na = List.dropWhile(x -> x == 48i8, Vector.toList(String.toBytes(a)));
+        let nb = List.dropWhile(x -> x == 48i8, Vector.toList(String.toBytes(b)));
+        let la = List.length(na);
+        let lb = List.length(nb);
+        if (la < lb) -1
+        else if (la > lb) 1
+        else compareByteLists(na, nb)
+
+    def compareByteLists(xs: List[Int8], ys: List[Int8]): Int32 =
+        match (xs, ys) {
+            case (x :: xr, y :: yr) =>
+                if (x < y) -1
+                else if (x > y) 1
+                else compareByteLists(xr, yr)
+            case _ => 0
         }
 
-    /// True if an If-None-Match header value matches `tag`. Handles "*",
-    /// comma-separated lists, weak prefixes, and surrounding whitespace.
-    def etagMatches(headerValue: String, tag: String): Bool =
-        matchEtagList(Vector.toList(String.toBytes(headerValue)), false, Nil, tag)
+    /// Trims only HTTP OWS (SP = 32, HTAB = 9) from both ends of `s`.
+    def trimOws(s: String): String =
+        let isOws = b -> b == 32i8 or b == 9i8;
+        let trimmed = List.reverse(List.dropWhile(isOws, List.reverse(List.dropWhile(isOws, Vector.toList(String.toBytes(s))))));
+        String.fromBytes(List.toVector(trimmed))
 
-    /// A comma inside the opaque quoted tag is legal RFC 9110 etagc.
-    /// Split the list only at commas outside quotes; ETags have no escaping.
-    def matchEtagList(bs: List[Int8], quoted: Bool, acc: List[Int8], tag: String): Bool =
+    /// RFC 9110 section 13.1.2: "*" is allowed only as the sole value on a
+    /// single If-None-Match line; otherwise every line must parse strictly as
+    /// a list of valid strong/weak entity-tags (weak comparison).
+    def ifNoneMatch(values: List[String], tag: String): Bool =
+        match values {
+            case Nil => false
+            case raw :: Nil if trimOws(raw) == "*" => true
+            case _ =>
+                match parseIfNoneMatchLines(values, Nil) {
+                    case Some(tags) if not List.isEmpty(tags) =>
+                        let target = stripWeak(tag);
+                        isStrongEtag(target) and List.exists(opaque -> opaque == target, tags)
+                    case _ => false
+                }
+        }
+
+    def parseIfNoneMatchLines(lines: List[String], acc: List[String]): Option[List[String]] =
+        match lines {
+            case Nil => Some(acc)
+            case line :: rest =>
+                match parseEtagList(Vector.toList(String.toBytes(line)), false, Nil, acc) {
+                    case Some(next) => parseIfNoneMatchLines(rest, next)
+                    case None => None
+                }
+        }
+
+    /// A comma inside an opaque quoted tag is legal RFC 9110 etagc.
+    /// Split only at unquoted commas; reject unbalanced quotes, "*", or
+    /// malformed entity-tags anywhere in the list.
+    def parseEtagList(bs: List[Int8], quoted: Bool, current: List[Int8], acc: List[String]): Option[List[String]] =
         match bs {
-            case Nil => not quoted and tokenMatches(tag, String.fromBytes(List.toVector(List.reverse(acc))))
-            case 34i8 :: rest => matchEtagList(rest, not quoted, 34i8 :: acc, tag)
+            case Nil =>
+                if (quoted) None
+                else addIfNoneMatchToken(String.fromBytes(List.toVector(List.reverse(current))), acc)
+            case 34i8 :: rest => parseEtagList(rest, not quoted, 34i8 :: current, acc)
             case 44i8 :: rest if not quoted =>
-                if (tokenMatches(tag, String.fromBytes(List.toVector(List.reverse(acc))))) true
-                else matchEtagList(rest, false, Nil, tag)
-            case b :: rest => matchEtagList(rest, quoted, b :: acc, tag)
+                match addIfNoneMatchToken(String.fromBytes(List.toVector(List.reverse(current))), acc) {
+                    case Some(next) => parseEtagList(rest, false, Nil, next)
+                    case None => None
+                }
+            case b :: rest => parseEtagList(rest, quoted, b :: current, acc)
         }
 
-    /// True if one If-None-Match token matches `tag` using weak comparison.
-    def tokenMatches(tag: String, rawToken: String): Bool =
-        let t = String.trim(rawToken);
-        let opaque = stripWeak(t);
-        t == "*" or (isStrongEtag(opaque) and opaque == stripWeak(tag))
+    def addIfNoneMatchToken(rawToken: String, acc: List[String]): Option[List[String]] =
+        let t = trimOws(rawToken);
+        if (String.isEmpty(t))
+            Some(acc)
+        else
+            let opaque = stripWeak(t);
+            if (isStrongEtag(opaque)) Some(opaque :: acc) else None
 
     /// Removes a leading weak validator prefix "W/" if present.
     def stripWeak(tag: String): String =

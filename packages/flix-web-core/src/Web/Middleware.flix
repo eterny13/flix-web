@@ -32,6 +32,15 @@ pub mod Web.Middleware {
     pub def withResponseHeader(name: String, value: String): Middleware =
         mapResponse(res -> Web.Response.withHeader(name, value, res))
 
+    /// Sets a response header only when no header with the same name
+    /// (case-insensitive) is already present on the response.
+    pub def withDefaultResponseHeader(name: String, value: String): Middleware =
+        mapResponse(res ->
+            match Web.Response.header(name, res) {
+                case None => Web.Response.withHeader(name, value, res)
+                case Some(_) => res
+            })
+
     /// Rejects POST / PUT / PATCH requests whose Content-Type is not JSON
     /// with 415, before the handler runs. Other methods pass through.
     pub def requireJson(): Middleware =

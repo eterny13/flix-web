@@ -5,15 +5,48 @@ The core of a thin, Ktor-style web library for Flix. It contains only pure routi
 ## What's included
 
 - `Web.Method` — `Get` / `Post` / `Put` / `Delete` / `Head` / `Options` / `Patch` plus `fromString` / `toString` / `eq`.
-- `Web.Request` — `method` / `path` / `queryParams` / `headers` / `params` / `body`. `percentDecode` decodes UTF-8 percent-encoded strings byte by byte, `parseQuery` turns `?q=flix&lang=en` into a decoded `Map`, `jsonBody` parses the body with `Util.Json`, and `jsonDecode` / `jsonDecodeStrict` decode it into a typed value through `FromJson`. `mediaType` / `isJson` read the `Content-Type` (case-insensitive, parameter values not interpreted, `+json` accepted); `jsonDecodeStrict` additionally returns a ready-made 415 (wrong Content-Type) or 400 `{"error": ...}` response. `param` / `queryParam` / `header` retrieve a single value, and `withHeaders` / `withParams` update headers or path parameters. `cookies` / `cookie` parse the `Cookie` request header. `isForm` checks `application/x-www-form-urlencoded`, `parseForm` / `formParams` decode `+` as space plus percent-encoding, and `formDecodeStrict` returns a ready-made 415 response when the Content-Type is wrong.
-- `Web.Response` — `status` / `contentType` / `body` / `bodyBytes` / `headers`. `binary` / `binaryWithStatus` build responses with a raw byte body (static images, fonts, partial content), served without a UTF-8 round trip. `withHeader` sets a response header (case-insensitive replace), `addHeader` appends (for multiple `Set-Cookie` headers), and `header` reads one. `withCookie` / `withCookieOptions` add a validated `Set-Cookie` header. Provides `ok` / `json` (raw JSON string) / `jsonOf` (compact JSON value) / `jsonOfValue` / `createdJsonOfValue` (via `ToJson`) / `errorJson` / `badRequestJson` / `unsupportedMediaType` / `created` / `noContent` (204) / `notFound` and `methodNotAllowed` (both JSON `{"error": ...}`) / `methodNotAllowedWith` (405 plus an `Allow` header) / `notModified` (304) / `unauthorized` / `forbidden` / `internalServerError` / `redirect` plus `movedPermanently` / `found` / `seeOther` / `temporaryRedirect` / `permanentRedirect` with a `Location` header.
-- `Web.Cookie` — `CookieOptions` with safe defaults (`Path=/`, `HttpOnly`, `SameSite=Lax`) and builders (`withPath` / `withoutPath` / `withDomain` / `withMaxAge` / `withHttpOnly` / `withSecure` / `withSameSite` / `withoutSameSite`). `parse` parses a `Cookie` request header; `serialize` renders a `Set-Cookie` value and returns None for unsafe names, values, or attributes, preventing header injection.
+- `Web.Request` — `method` / `path` / `queryParams` / `headers` / `params` / `body`. `percentDecode` decodes UTF-8 percent-encoded strings byte by byte, `parseQuery` turns `?q=flix&lang=en` into a decoded `Map`, `jsonBody` parses the body with `Util.Json`, and `jsonDecode` / `jsonDecodeStrict` decode it into a typed value through `FromJson`. `mediaType` / `isJson` read the `Content-Type` (case-insensitive, parameter values not interpreted, `+json` accepted); `jsonDecodeStrict` additionally returns a ready-made 415 (wrong Content-Type) or 400 `{"error": ...}` response. `param` / `queryParam` / `header` / `headerValues` retrieve path, query, or header values, and `withHeaders` / `withParams` update headers or path parameters. `cookies` / `cookie` parse the `Cookie` request header. `isForm` checks `application/x-www-form-urlencoded`, `parseForm` / `formParams` decode `+` as space plus percent-encoding, `formDecodeStrict` returns a ready-made 415 response when the Content-Type is wrong, and typed form-field helpers validate decoded form maps.
+- `Web.Response` — `status` / `contentType` / `body` / `bodyBytes` / `headers`. `binary` / `binaryWithStatus` build responses with a raw byte body (static images, fonts, partial content), served without a UTF-8 round trip. `withHeader` sets a response header (case-insensitive replace), `addHeader` appends (for multiple `Set-Cookie` headers), `withoutHeader` removes one (case-insensitive), `headerValues` reads every matching value, and `header` reads the first. `withCookie` / `withCookieOptions` add a validated `Set-Cookie` header, and `clearCookie` / `clearCookieWithOptions` expire one with `Max-Age=0`. Provides `ok` / `json` (raw JSON string) / `jsonOf` (compact JSON value) / `jsonOfValue` / `createdJsonOfValue` (via `ToJson`) / `errorJson` / `badRequestJson` / `unsupportedMediaType` / `created` / `noContent` (204) / `notFound` and `methodNotAllowed` (both JSON `{"error": ...}`) / `methodNotAllowedWith` (405 plus an `Allow` header) / `notModified` (304) / `unauthorized` / `forbidden` / `internalServerError` / `notImplemented` (501) / `redirect` plus `movedPermanently` / `found` / `seeOther` / `temporaryRedirect` / `permanentRedirect` with a `Location` header.
+- `Web.Cookie` — `CookieOptions` with safe defaults (`Path=/`, `HttpOnly`, `SameSite=Lax`) and builders (`withPath` / `withoutPath` / `withDomain` / `withMaxAge` / `expireOptions` / `withHttpOnly` / `withSecure` / `withSameSite` / `withoutSameSite`). `parse` parses a `Cookie` request header; `serialize` renders a `Set-Cookie` value and returns None for invalid names, values, or attributes, preventing header injection.
 - `Web.Route` — `Route` (method, pattern, handler) and `router`. Segments such as `{id}` are captured into `Request.params`; a trailing `*` (e.g. `/static/*`) captures the remaining path, slashes included, as the parameter `*` (`Request.wildcard`). HEAD requests fall back to the matching GET route unless an explicit `head` route exists; the adapter omits the body on HEAD. If no route matches, it returns 404; if the path matches but the method differs, it returns 405 with an `Allow` header listing the methods the path supports (GET implies HEAD).
-- `Web.Middleware` — pure `Handler -> Handler` wrappers: `identity` / `compose` / `chain` (first is outermost) / `mapRequest` / `mapResponse` / `withResponseHeader` / `requireJson` (415 for POST/PUT/PATCH that are not JSON) / `wrapRoutes`. Route middleware wraps handlers only, so router-made 404/405 responses do not pass through it. Logging is not here (it needs IO); the adapter logs.
+- `Web.Middleware` — pure `Handler -> Handler` wrappers: `identity` / `compose` / `chain` (first is outermost) / `mapRequest` / `mapResponse` / `withResponseHeader` / `withDefaultResponseHeader` / `requireJson` (415 for POST/PUT/PATCH that are not JSON) / `wrapRoutes`. Route middleware wraps handlers only, so router-made 404/405 responses do not pass through it. Logging is not here (it needs IO); the adapter logs.
 - `Web.Cors` — `CorsConfig` with `defaultConfig` and builders (`withAllowOrigins` / `withAllowMethods` / `withAllowHeaders` / `withExposeHeaders` / `withAllowCredentials` / `withMaxAge` / `withoutMaxAge`). `middleware` adds CORS headers for allowed origins, answers preflight requests with 204 (or 403 when origin, method, or headers are rejected), and preserves the underlying response for normal requests without an allowed `Origin` (subject to the cache metadata described below). `apply` wraps routes and generates per-pattern OPTIONS routes without introducing a catch-all, so unknown paths still 404.
 - `Web.Request` also has `paramInt32` (path parameter as `Int32`) and `requireInt32Param` (ready-made 400 on failure).
 - `Web.StaticFile` — pure static-file support: `safeRelativePath` (percent-decodes and rejects `..`, absolute paths, drive letters, backslashes and NUL), `contentType` (extension -> `Content-Type`, e.g. `.html` / `.css` / `.js` / `.png`, with a charset on text types), `extension`, and an in-memory `StaticFiles` table (`file` / `lookup` / `response` / `conditionalResponse` / `fileHandler`). Each file gets a deterministic strong `etag`; `conditionalResponse` handles `If-None-Match` -> 304 (including weak and list forms) and single byte ranges on GET (`Range: bytes=start-end`, `start-`, `-suffix`) -> 206 with `Content-Range`, or 416 with `bytes */total` when unsatisfiable, plus `Accept-Ranges: bytes`. HEAD ignores Range while still supporting conditional ETag responses. Reading the disk is the adapter's job; `fileHandler` serves `GET /static/*` from the table and answers 404 for missing or unsafe paths.
 - `Web.App` — the demo route table. `GET /`, JSON `GET /health`, `GET /users/{id}`, `GET /search?q=...`, `POST /users` (201), JSON `POST /echo` (400 for malformed JSON), typed JSON `POST /users-json` (201; 400 for bad JSON; 415 unless `Content-Type` is JSON), `PUT /users/{id}` (JSON body, integer id; 200 echo, 400, or 415), `DELETE /users/{id}` (204), `GET /redirect`, `GET /set-cookie`, `GET /cookie`, `POST /form` (415 unless form-encoded), and `GET /static/*` (404 unless `appWith` was given files). Every demo response carries `X-Content-Type-Options: nosniff` through a middleware.
+
+## 0.10.0: typed forms, cookie/header helpers, and HTTP strictness
+
+- **Header and response helpers**: `Web.Request.headerValues`,
+  `Web.Response.headerValues`, `Web.Response.withoutHeader`,
+  `Web.Response.notImplemented` (501), `Web.Middleware.withDefaultResponseHeader`.
+- **Typed form-field helpers**: `formField`, `formFieldInt32`,
+  `requireFormField`, `decodeOptionalFormField`, `decodeRequiredFormField`,
+  `optionalInt32FormField`, `requireInt32FormField`, `optionalBoolFormField`,
+  and `requireBoolFormField` validate decoded `Map[String, String]` maps from
+  `formDecodeStrict` or `formParams` without echoing invalid values in 400 JSON.
+- **Query and form parsing**: empty `&`-delimited segments (such as `a=1&&b=2&`)
+  no longer insert a bogus `"" -> ""` entry; `=x`, `flag`, and `empty=` keep
+  their existing behavior.
+- **Cookies**: `Cookie.expireOptions`, `Response.clearCookie`, and
+  `Response.clearCookieWithOptions` emit `Max-Age=0`. Fixes RFC 6265
+  `cookie-octet` so `]` (`0x5D`) is allowed and `\` (`0x5C`) is rejected,
+  and tightens `Path` to printable US-ASCII without `;` and `Domain` to valid
+  RFC 1034 / RFC 1123 hostnames (1..253 bytes, labels 1..63 alnum/hyphen).
+- **CORS**: `Origin` and `Access-Control-Request-Method` are treated as
+  singleton fields (repeated values fail preflight with 403 and omit
+  `Access-Control-Allow-Origin` on normal requests while keeping `Vary`).
+  All `Access-Control-Request-Headers` lines are validated as RFC 9110 tokens
+  and checked against `allowHeaders`; wildcard policies echo deduplicated
+  tokens across lines and omit `*` when credentials are enabled and no headers
+  were requested.
+- **Static files**: single-dot hidden files such as `.gitignore` and `dir/.env`
+  now report extension `""` (while `.eslintrc.json` still reports `"json"`).
+  `Range` requires strict `1*DIGIT` positions with no whitespace around `-` or
+  after `bytes=`, validates syntax before satisfiability, and handles byte
+  offsets larger than `Int32.MAX_VALUE`. `If-None-Match` runs only for GET/HEAD
+  and validates every entity-tag list line strictly (`*` allowed only alone on
+  a single line).
 
 ## 0.9.0: static validators
 
@@ -49,16 +82,17 @@ This package is built as `plain` (the dependency declaration in `flix-web-jdk` s
 
 ## Usage (from a dependent package)
 
-The following manifest targets core 0.9.1. The route-group example below
+The following manifest targets core 0.10.0. The route-group example below
 requires core 0.8.0 or later, while typed query helpers require core 0.9.0
-or later. The JDK adapter 0.8.0 declares core 0.7.0 as its own dependency;
+or later and typed form-field helpers require core 0.10.0 or later. The JDK
+adapter 0.9.0 declares core 0.7.0 as its own dependency;
 applications using newer core APIs should select the required core version
 explicitly. GitHub dependency resolution requires the corresponding package
 release to be available.
 
 ```toml
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.9.1", mount = "core", security = "plain" }
+"github:eterny13/flix-web-core" = { version = "0.10.0", mount = "core", security = "plain" }
 ```
 
 ```flix

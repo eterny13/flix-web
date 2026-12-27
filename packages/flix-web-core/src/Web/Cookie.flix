@@ -145,6 +145,11 @@ pub mod Web.Cookie {
             })
         }
 
+    /// Returns a copy of `o` configured to expire immediately (Max-Age=0),
+    /// preserving Path, Domain, HttpOnly, Secure, and SameSite.
+    pub def expireOptions(o: CookieOptions): CookieOptions =
+        withMaxAge(0, o)
+
     /// Parses a `Cookie` request header such as "session=abc; theme=dark"
     /// into a map. Keys and values are trimmed; surrounding double quotes
     /// on a value are removed. Pairs without "=" and pairs with an empty
@@ -214,18 +219,18 @@ pub mod Web.Cookie {
                     }
             }
 
-    /// Renders the Path attribute, or rejects an unsafe Path value.
+    /// Renders the Path attribute, or rejects an invalid Path value.
     def pathParts(pathOpt: Option[String]): Option[List[String]] =
         match pathOpt {
             case None => Some(Nil)
-            case Some(p) => if (isValidAttr(p)) Some("Path=${p}" :: Nil) else None
+            case Some(p) => if (isValidPathAttr(p)) Some("Path=${p}" :: Nil) else None
         }
 
-    /// Renders the Domain attribute, or rejects an unsafe Domain value.
+    /// Renders the Domain attribute, or rejects an invalid Domain value.
     def domainParts(domainOpt: Option[String]): Option[List[String]] =
         match domainOpt {
             case None => Some(Nil)
-            case Some(d) => if (isValidAttr(d)) Some("Domain=${d}" :: Nil) else None
+            case Some(d) => if (isValidDomainAttr(d)) Some("Domain=${d}" :: Nil) else None
         }
 
     /// True if `name` is a non-empty RFC 6265 cookie-name token.
@@ -250,16 +255,43 @@ pub mod Web.Cookie {
         not List.exists(b -> not isCookieOctet(b), Vector.toList(String.toBytes(value)))
 
     /// Returns true for a byte allowed in a cookie value.
+    /// RFC 6265 section 4.1.1: %x21 / %x23-2B / %x2D-3A / %x3C-5B / %x5D-7E
+    /// (allows ']' = 93 and excludes '\\' = 92).
     def isCookieOctet(b: Int8): Bool =
         let n = Int8.toInt32(b);
         n == 33 or (n >= 35 and n <= 43) or (n >= 45 and n <= 58) or
-        (n >= 60 and n <= 92) or (n >= 94 and n <= 126)
+        (n >= 60 and n <= 91) or (n >= 93 and n <= 126)
 
-    /// True if an attribute value contains no separator, CR, LF, or NUL.
-    def isValidAttr(s: String): Bool =
-        not String.isEmpty(s) and
-        not String.contains(substr = ";", s) and
-        not String.contains(substr = "\r", s) and
-        not String.contains(substr = "\n", s) and
-        not String.contains(substr = "\u0000", s)
+    /// True if a Path attribute value is non-empty printable US-ASCII
+    /// without ';' (RFC 6265 section 4.1.1 path-value).
+    def isValidPathAttr(s: String): Bool =
+        let bs = Vector.toList(String.toBytes(s));
+        not List.isEmpty(bs) and
+        List.forAll(b -> (b >= 32i8 and b <= 58i8) or (b >= 60i8 and b <= 126i8), bs)
+
+    /// True if a Domain attribute value is a valid RFC 6265 subdomain
+    /// (RFC 1034 / RFC 1123 hostname, 1..253 bytes).
+    def isValidDomainAttr(s: String): Bool =
+        let totalLen = Vector.length(String.toBytes(s));
+        totalLen >= 1 and totalLen <= 253 and
+        List.forAll(isValidDomainLabel, String.splitOn(substr = ".", s))
+
+    /// True if one dot-separated hostname label is 1..63 ASCII alnum/hyphen
+    /// bytes and does not start or end with a hyphen.
+    def isValidDomainLabel(lbl: String): Bool =
+        let bs = Vector.toList(String.toBytes(lbl));
+        let n = List.length(bs);
+        if (n < 1 or n > 63)
+            false
+        else
+            let allOk = List.forAll(b ->
+                (b >= 48i8 and b <= 57i8) or
+                (b >= 65i8 and b <= 90i8) or
+                (b >= 97i8 and b <= 122i8) or
+                b == 45i8, bs);
+            let endsOk = match (List.head(bs), List.head(List.reverse(bs))) {
+                case (Some(first), Some(last)) => first != 45i8 and last != 45i8
+                case _ => false
+            };
+            allOk and endsOk
 }

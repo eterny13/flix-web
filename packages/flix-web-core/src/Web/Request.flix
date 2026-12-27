@@ -77,8 +77,8 @@ pub mod Web.Request {
     /// field, without its parameters. Missing, repeated and malformed fields
     /// return None rather than choosing an ambiguous interpretation.
     pub def mediaType(r: Request): Option[String] =
-        match Map.toList(Map.filterWithKey((name, _) -> String.toLowerCase(name) == "content-type", headers(r))) {
-            case (_, ct :: Nil) :: Nil => parseMediaType(ct)
+        match headerValues("Content-Type", r) {
+            case ct :: Nil => parseMediaType(ct)
             case _ => None
         }
 
@@ -283,6 +283,18 @@ pub mod Web.Request {
         else if (s == "false") Some(false)
         else None
 
+    /// Returns all values for header `name` (case-insensitive) in order
+    /// across all matching header entries.
+    pub def headerValues(name: String, r: Request): List[String] =
+        let lower = String.toLowerCase(name);
+        List.foldLeft((acc, kv) -> match kv {
+            case (k, vs) =>
+                if (String.toLowerCase(k) == lower)
+                    List.append(acc, vs)
+                else
+                    acc
+        }, Nil, Map.toList(headers(r)))
+
     /// Returns the first value for header `name` (case-insensitive), or None if absent.
     pub def header(name: String, r: Request): Option[String] =
         findHeader(String.toLowerCase(name), Map.toList(headers(r)))
@@ -290,14 +302,7 @@ pub mod Web.Request {
     /// Parses every `Cookie` request header into one map. If a cookie
     /// name appears more than once, the first value wins.
     pub def cookies(r: Request): Map[String, String] =
-        let entries = List.foldLeft((acc, kv) -> match kv {
-            case (k, vs) =>
-                if (String.toLowerCase(k) == "cookie")
-                    List.append(acc, vs)
-                else
-                    acc
-        }, Nil, Map.toList(headers(r)));
-        List.foldLeft((acc, v) -> mergeCookieMap(acc, Web.Cookie.parse(v)), Map.empty(), entries)
+        List.foldLeft((acc, v) -> mergeCookieMap(acc, Web.Cookie.parse(v)), Map.empty(), headerValues("Cookie", r))
 
     /// Merges parsed cookies into `acc` without overwriting existing names.
     def mergeCookieMap(acc: Map[String, String], parsed: Map[String, String]): Map[String, String] =
@@ -338,15 +343,82 @@ pub mod Web.Request {
     def decodeFormComponent(s: String): String =
         percentDecode(String.replace(src = "+", dst = " ", s))
 
-    /// Adds one "k=v" form pair to `acc`, decoding key and value.
-    def addFormPair(acc: Map[String, String], pair: String): Map[String, String] =
-        match String.splitOn(substr = "=", pair) {
-            case Nil => acc
-            case k :: Nil => Map.insert(decodeFormComponent(k), "", acc)
-            case k :: v :: rest =>
-                let rawVal = List.join("=", v :: rest);
-                Map.insert(decodeFormComponent(k), decodeFormComponent(rawVal), acc)
+    /// Returns the form field `name` from a decoded form map, or None if absent.
+    pub def formField(name: String, form: Map[String, String]): Option[String] =
+        Map.get(name, form)
+
+    /// Returns the form field `name` as an Int32, or None if absent or invalid.
+    /// For unambiguous error handling, use `optionalInt32FormField`.
+    pub def formFieldInt32(name: String, form: Map[String, String]): Option[Int32] =
+        match formField(name, form) {
+            case Some(s) => Int32.fromString(s)
+            case None => None
         }
+
+    /// Returns the form field `name`, or a JSON 400 response when absent.
+    /// A present but empty value is returned as Ok("").
+    pub def requireFormField(name: String, form: Map[String, String]): Result[Response, String] =
+        match formField(name, form) {
+            case Some(s) => Ok(s)
+            case None => Err(missingFormField(name))
+        }
+
+    /// Decodes an optional form field with a pure parser. None means the
+    /// field is absent; a present value the parser rejects produces a JSON
+    /// 400 response. `expected` describes the parser's accepted input for
+    /// the error message. The raw field value is not echoed.
+    pub def decodeOptionalFormField(name: String, expected: String, parse: String -> Option[a], form: Map[String, String]): Result[Response, Option[a]] =
+        match formField(name, form) {
+            case None => Ok(None)
+            case Some(raw) => match parse(raw) {
+                case Some(v) => Ok(Some(v))
+                case None => Err(Web.Response.badRequestJson("invalid form field '${name}': expected ${expected}"))
+            }
+        }
+
+    /// Like `decodeOptionalFormField`, but absence also produces a 400.
+    pub def decodeRequiredFormField(name: String, expected: String, parse: String -> Option[a], form: Map[String, String]): Result[Response, a] =
+        match decodeOptionalFormField(name, expected, parse, form) {
+            case Err(res) => Err(res)
+            case Ok(None) => Err(missingFormField(name))
+            case Ok(Some(v)) => Ok(v)
+        }
+
+    /// Returns Ok(None) for an absent form field, Ok(Some(n)) for a valid
+    /// Int32, or a JSON 400 response for an invalid or overflowing value.
+    pub def optionalInt32FormField(name: String, form: Map[String, String]): Result[Response, Option[Int32]] =
+        decodeOptionalFormField(name, "an integer", Int32.fromString, form)
+
+    /// Returns a form field as an Int32, or a JSON 400 response when absent,
+    /// invalid, or outside the Int32 range.
+    pub def requireInt32FormField(name: String, form: Map[String, String]): Result[Response, Int32] =
+        decodeRequiredFormField(name, "an integer", Int32.fromString, form)
+
+    /// Returns Ok(None) when absent, or Ok(Some(b)) for the exact lowercase
+    /// strings "true" or "false". Other values return a JSON 400.
+    pub def optionalBoolFormField(name: String, form: Map[String, String]): Result[Response, Option[Bool]] =
+        decodeOptionalFormField(name, "true or false", parseQueryBool, form)
+
+    /// Like `optionalBoolFormField`, but absence also produces a 400.
+    pub def requireBoolFormField(name: String, form: Map[String, String]): Result[Response, Bool] =
+        decodeRequiredFormField(name, "true or false", parseQueryBool, form)
+
+    def missingFormField(name: String): Response =
+        Web.Response.badRequestJson("missing form field '${name}'")
+
+    /// Adds one "k=v" form pair to `acc`, decoding key and value.
+    /// Empty segments (e.g. from "a=1&&b=2" or trailing "&") are skipped.
+    def addFormPair(acc: Map[String, String], pair: String): Map[String, String] =
+        if (String.isEmpty(pair))
+            acc
+        else
+            match String.splitOn(substr = "=", pair) {
+                case Nil => acc
+                case k :: Nil => Map.insert(decodeFormComponent(k), "", acc)
+                case k :: v :: rest =>
+                    let rawVal = List.join("=", v :: rest);
+                    Map.insert(decodeFormComponent(k), decodeFormComponent(rawVal), acc)
+            }
 
     /// Searches header entries case-insensitively and returns the first value.
     def findHeader(targetLower: String, entries: List[(String, List[String])]): Option[String] =
@@ -426,12 +498,16 @@ pub mod Web.Request {
             List.foldLeft(addPair, Map.empty(), String.splitOn(substr = "&", raw))
 
     /// Adds one "k=v" pair to the query map `acc`, percent-decoding key and value.
+    /// Empty segments (e.g. from "a=1&&b=2" or trailing "&") are skipped.
     def addPair(acc: Map[String, String], pair: String): Map[String, String] =
-        match String.splitOn(substr = "=", pair) {
-            case Nil            => acc
-            case k :: Nil       => Map.insert(percentDecode(k), "", acc)
-            case k :: v :: rest =>
-                let rawVal = List.join("=", v :: rest);
-                Map.insert(percentDecode(k), percentDecode(rawVal), acc)
-        }
+        if (String.isEmpty(pair))
+            acc
+        else
+            match String.splitOn(substr = "=", pair) {
+                case Nil            => acc
+                case k :: Nil       => Map.insert(percentDecode(k), "", acc)
+                case k :: v :: rest =>
+                    let rawVal = List.join("=", v :: rest);
+                    Map.insert(percentDecode(k), percentDecode(rawVal), acc)
+            }
 }

@@ -102,6 +102,22 @@ pub mod Web.Response {
                 })
         }
 
+    /// Returns a copy of `r` with every header matching `name`
+    /// (case-insensitive) removed.
+    pub def withoutHeader(name: String, r: Response): Response =
+        match r {
+            case Response(x) =>
+                let lower = String.toLowerCase(name);
+                let kept = Map.filterWithKey((k, _) -> String.toLowerCase(k) != lower, x#headers);
+                Response({
+                    status = x#status,
+                    contentType = x#contentType,
+                    body = x#body,
+                    bodyBytes = x#bodyBytes,
+                    headers = kept
+                })
+        }
+
     /// Adds a Set-Cookie header with safe default options
     /// (Path=/, HttpOnly, SameSite=Lax). Invalid names or values are
     /// ignored, leaving `r` unchanged.
@@ -115,6 +131,28 @@ pub mod Web.Response {
             case Some(cookie) => addHeader("Set-Cookie", cookie, r)
             case None => r
         }
+
+    /// Clears a cookie by emitting Set-Cookie with an empty value and
+    /// Max-Age=0 using the default options (Path=/, HttpOnly, SameSite=Lax).
+    pub def clearCookie(name: String, r: Response): Response =
+        clearCookieWithOptions(name, Web.Cookie.defaultOptions(), r)
+
+    /// Clears a cookie using the given options with Max-Age=0 so Path,
+    /// Domain, HttpOnly, Secure, and SameSite match the original cookie.
+    pub def clearCookieWithOptions(name: String, options: Web.Cookie.CookieOptions, r: Response): Response =
+        withCookieOptions(name, "", Web.Cookie.expireOptions(options), r)
+
+    /// Returns all values of the response header `name`
+    /// (case-insensitive) in order across all matching header entries.
+    pub def headerValues(name: String, r: Response): List[String] =
+        let lower = String.toLowerCase(name);
+        List.foldLeft((acc, kv) -> match kv {
+            case (k, vs) =>
+                if (String.toLowerCase(k) == lower)
+                    List.append(acc, vs)
+                else
+                    acc
+        }, Nil, Map.toList(headers(r)))
 
     /// Returns the first value of the response header `name`
     /// (case-insensitive), or None if absent.
@@ -198,6 +236,10 @@ pub mod Web.Response {
     /// 500 Internal Server Error, as {"error": "Internal Server Error"}.
     pub def internalServerError(): Response =
         errorJson(500, "Internal Server Error")
+
+    /// 501 Not Implemented, as {"error": "Not Implemented"}.
+    pub def notImplemented(): Response =
+        errorJson(501, "Not Implemented")
 
     /// 304 Not Modified: no body, used for conditional GET responses.
     pub def notModified(): Response =

@@ -124,25 +124,30 @@ pub mod Web.Cors {
         }
 
     /// CORS middleware. Requests without an Origin header, or from an
-    /// origin that is not allowed, get the underlying handler's response.
-    /// Requests from an allowed origin get CORS response headers.
-    /// Preflight requests (OPTIONS with Origin and
-    /// Access-Control-Request-Method) are answered directly with 204
-    /// and the CORS headers, or 403 when the origin, method, or
-    /// requested headers are not allowed. Every response varies by
+    /// origin that is not allowed (including repeated Origin headers), get
+    /// the underlying handler's response for normal requests and 403 for
+    /// preflight requests. Requests from a single allowed origin get CORS
+    /// response headers. Preflight requests (OPTIONS with Origin and
+    /// Access-Control-Request-Method) are answered directly with 204 and
+    /// the CORS headers, or 403 when the origin, method, or requested
+    /// headers are not allowed or ambiguous. Every response varies by
     /// Origin; OPTIONS also varies by the preflight request fields.
     pub def middleware(config: CorsConfig): Web.Middleware.Middleware =
         h -> req ->
-            let res = match Web.Request.header("Origin", req) {
-                case None => h(req)
-                case Some(origin) =>
-                    if (not originAllowed(config, origin))
+            let res = match Web.Request.headerValues("Origin", req) {
+                case Nil => h(req)
+                case rawOrigin :: Nil =>
+                    let origin = String.trim(rawOrigin);
+                    if (String.isEmpty(origin) or not originAllowed(config, origin))
                         if (isPreflight(req)) Response.errorJson(403, "CORS origin not allowed")
                         else h(req)
                     else if (isPreflight(req))
                         preflightResponse(config, origin, req)
                     else
                         addCorsHeaders(config, origin, h(req))
+                case _ =>
+                    if (isPreflight(req)) Response.errorJson(403, "CORS origin not allowed")
+                    else h(req)
             };
             addVary(req, res)
 
@@ -177,7 +182,7 @@ pub mod Web.Cors {
     /// True if `req` is a CORS preflight request.
     def isPreflight(req: Request): Bool =
         Web.Method.eq(Web.Request.method(req), Options) and
-        not Option.isEmpty(Web.Request.header("Access-Control-Request-Method", req))
+        not List.isEmpty(Web.Request.headerValues("Access-Control-Request-Method", req))
 
     /// True if `origin` matches the configured allow-list.
     def originAllowed(config: CorsConfig, origin: String): Bool =
@@ -187,17 +192,21 @@ pub mod Web.Cors {
         }
 
     /// Validates a preflight request and returns 204 with CORS headers,
-    /// or 403 when the requested method/headers are not allowed.
+    /// or 403 when the requested method/headers are not allowed or ambiguous.
     def preflightResponse(config: CorsConfig, origin: String, req: Request): Response =
-        let reqMethod = Option.getWithDefault("", Web.Request.header("Access-Control-Request-Method", req));
-        if (not methodAllowed(config, reqMethod) or not requestedHeadersAllowed(config, req))
-            Response.errorJson(403, "CORS preflight rejected")
-        else
-            let res1 = Response.noContent();
-            let res2 = addCorsHeaders(config, origin, res1);
-            let res3 = Response.withHeader("Access-Control-Allow-Methods", allowMethodsHeader(config), res2);
-            let res4 = addAllowHeaders(config, req, res3);
-            addMaxAge(config, res4)
+        match Web.Request.headerValues("Access-Control-Request-Method", req) {
+            case rawMethod :: Nil =>
+                let reqMethod = String.trim(rawMethod);
+                if (String.isEmpty(reqMethod) or not methodAllowed(config, reqMethod) or not requestedHeadersAllowed(config, req))
+                    Response.errorJson(403, "CORS preflight rejected")
+                else
+                    let res1 = Response.noContent();
+                    let res2 = addCorsHeaders(config, origin, res1);
+                    let res3 = Response.withHeader("Access-Control-Allow-Methods", allowMethodsHeader(config), res2);
+                    let res4 = addAllowHeaders(config, req, res3);
+                    addMaxAge(config, res4)
+            case _ => Response.errorJson(403, "CORS preflight rejected")
+        }
 
     /// Adds the standard CORS response headers for `origin`.
     def addCorsHeaders(config: CorsConfig, origin: String, res: Response): Response =
@@ -261,26 +270,64 @@ pub mod Web.Cors {
                 List.exists(m -> String.toLowerCase(Web.Method.toString(m)) == lower, x#allowMethods)
         }
 
-    /// True if every requested header is allowed (or "*" is configured).
+    /// True if every requested header token across all
+    /// Access-Control-Request-Headers lines is valid and allowed
+    /// (or "*" is configured).
     def requestedHeadersAllowed(config: CorsConfig, req: Request): Bool =
-        match Web.Request.header("Access-Control-Request-Headers", req) {
-            case None => true
-            case Some(raw) =>
+        match parseRequestedHeaders(req) {
+            case None => false
+            case Some(requested) =>
                 match config {
                     case CorsConfig.CorsConfig(x) =>
                         if (List.exists(h -> h == "*", x#allowHeaders))
                             true
                         else
-                            not List.exists(h -> not headerAllowed(x#allowHeaders, h), String.splitOn(substr = ",", raw))
+                            List.forAll(h -> headerAllowed(x#allowHeaders, h), requested)
                 }
         }
 
-    /// True if one header name from Access-Control-Request-Headers is
-    /// empty or present in the allow-list (case-insensitive).
-    def headerAllowed(allowList: List[String], raw: String): Bool =
-        let name = String.trim(raw);
-        String.isEmpty(name) or
-        List.exists(a -> String.toLowerCase(a) == String.toLowerCase(name), allowList)
+    /// Parses all Access-Control-Request-Headers lines into deduplicated
+    /// valid RFC 9110 header tokens in first-seen order. Returns None if
+    /// any non-empty comma-separated element is not a valid token.
+    def parseRequestedHeaders(req: Request): Option[List[String]] =
+        let lines = Web.Request.headerValues("Access-Control-Request-Headers", req);
+        let parsed = List.foldLeft((accOpt, line) ->
+            List.foldLeft(addRequestedHeader, accOpt, String.splitOn(substr = ",", line)),
+            Some(Nil), lines);
+        Option.map(List.reverse, parsed)
+
+    def addRequestedHeader(accOpt: Option[List[String]], raw: String): Option[List[String]] =
+        match accOpt {
+            case None => None
+            case Some(acc) =>
+                let name = String.trim(raw);
+                if (String.isEmpty(name))
+                    Some(acc)
+                else if (not isHeaderToken(name))
+                    None
+                else
+                    let lower = String.toLowerCase(name);
+                    if (List.exists(existing -> String.toLowerCase(existing) == lower, acc))
+                        Some(acc)
+                    else
+                        Some(name :: acc)
+        }
+
+    /// True if `name` is a non-empty RFC 9110 section 5.6.2 token.
+    def isHeaderToken(name: String): Bool =
+        let bs = Vector.toList(String.toBytes(name));
+        not List.isEmpty(bs) and List.forAll(isTokenByte, bs)
+
+    def isTokenByte(b: Int8): Bool =
+        (b >= 48i8 and b <= 57i8) or (b >= 65i8 and b <= 90i8) or (b >= 97i8 and b <= 122i8) or
+        b == 33i8 or b == 35i8 or b == 36i8 or b == 37i8 or b == 38i8 or b == 39i8 or
+        b == 42i8 or b == 43i8 or b == 45i8 or b == 46i8 or b == 94i8 or b == 95i8 or
+        b == 96i8 or b == 124i8 or b == 126i8
+
+    /// True if one header name is present in the allow-list (case-insensitive).
+    def headerAllowed(allowList: List[String], name: String): Bool =
+        let lower = String.toLowerCase(name);
+        List.exists(a -> String.toLowerCase(a) == lower, allowList)
 
     /// Renders the Access-Control-Allow-Methods header value.
     def allowMethodsHeader(config: CorsConfig): String =
@@ -289,13 +336,18 @@ pub mod Web.Cors {
         }
 
     /// Adds Access-Control-Allow-Headers when there is something to send.
+    /// For wildcard policies with credentials enabled, omit "*" when no
+    /// request headers were listed.
     def addAllowHeaders(config: CorsConfig, req: Request, res: Response): Response =
         match config {
             case CorsConfig.CorsConfig(x) =>
                 if (List.exists(h -> h == "*", x#allowHeaders))
-                    match Web.Request.header("Access-Control-Request-Headers", req) {
-                        case Some(requested) => Response.withHeader("Access-Control-Allow-Headers", requested, res)
-                        case None => Response.withHeader("Access-Control-Allow-Headers", "*", res)
+                    match parseRequestedHeaders(req) {
+                        case Some(requested) if not List.isEmpty(requested) =>
+                            Response.withHeader("Access-Control-Allow-Headers", List.join(", ", requested), res)
+                        case _ =>
+                            if (x#allowCredentials) res
+                            else Response.withHeader("Access-Control-Allow-Headers", "*", res)
                     }
                 else if (List.isEmpty(x#allowHeaders))
                     res

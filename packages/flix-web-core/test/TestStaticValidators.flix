@@ -127,3 +127,55 @@ def testStaticIfNoneMatchQuotedCommaValidator(): Unit \ Assert =
     assertEq(expected = None, Web.Response.header("Content-Range", res));
     let partial = Map.singleton("If-None-Match", "\"custom\", \"tag!\"" :: Nil);
     assertFullFile(f, rangeRequest(Get, partial, f))
+
+@Test
+def testStaticExtensionDotfiles(): Unit \ Assert =
+    assertEq(expected = "", Web.StaticFile.extension(".gitignore"));
+    assertEq(expected = "", Web.StaticFile.extension("dir/.env"));
+    assertEq(expected = "json", Web.StaticFile.extension(".eslintrc.json"));
+    assertEq(expected = "", Web.StaticFile.extension("foo."))
+
+@Test
+def testStaticRangeStrictSyntaxAndOverflow(): Unit \ Assert =
+    let f = validatorFile("secret");
+    // Strict 1*DIGIT and no whitespace around hyphen or after "bytes=".
+    List.forEach(spec ->
+        assertFullFile(f, rangeRequest(Get, Map.singleton("Range", spec :: Nil), f)),
+        "bytes=+0-3" :: "bytes=0-+3" :: "bytes=-+3" :: "bytes=0 - 3" :: "bytes= 0-3" ::
+        // Syntax validated before satisfiability (start=10 > total=6).
+        "bytes=10-5" :: "bytes=10-abc" :: Nil);
+    // Zero suffix is unsatisfiable (416).
+    let zeroSuffix = rangeRequest(Get, Map.singleton("Range", "bytes=-00" :: Nil), f);
+    assertEq(expected = 416, Web.Response.status(zeroSuffix));
+    assertEq(expected = Some("bytes */6"), Web.Response.header("Content-Range", zeroSuffix));
+    // Offsets larger than Int32.MAX_VALUE.
+    List.forEach(spec -> {
+        let res = rangeRequest(Get, Map.singleton("Range", spec :: Nil), f);
+        assertEq(expected = 416, Web.Response.status(res));
+        assertEq(expected = Some("bytes */6"), Web.Response.header("Content-Range", res))
+    }, "bytes=9999999999-" :: "bytes=9999999999-10000000000" :: Nil);
+    let largeEnd = rangeRequest(Get, Map.singleton("Range", "bytes=2-9999999999" :: Nil), f);
+    assertEq(expected = 206, Web.Response.status(largeEnd));
+    assertEq(expected = Some(validatorBytes("cret")), Web.Response.bodyBytes(largeEnd));
+    assertEq(expected = Some("bytes 2-5/6"), Web.Response.header("Content-Range", largeEnd));
+    let largeSuffix = rangeRequest(Get, Map.singleton("Range", "bytes=-9999999999" :: Nil), f);
+    assertEq(expected = 206, Web.Response.status(largeSuffix));
+    assertEq(expected = Some(validatorBytes("secret")), Web.Response.bodyBytes(largeSuffix));
+    assertEq(expected = Some("bytes 0-5/6"), Web.Response.header("Content-Range", largeSuffix))
+
+@Test
+def testStaticIfNoneMatchStrictValidationAndMethod(): Unit \ Assert =
+    let f = validatorFile("secret");
+    let tag = etag(f);
+    assertFullFile(f, rangeRequest(Get, Map.singleton("If-None-Match", "${tag}, \"unterminated" :: Nil), f));
+    assertFullFile(f, rangeRequest(Get, Map.singleton("If-None-Match", "garbage, ${tag}" :: Nil), f));
+    assertFullFile(f, rangeRequest(Get, Map.singleton("If-None-Match", "\"other\", *" :: Nil), f));
+    assertFullFile(f, rangeRequest(Get, Map.singleton("If-None-Match", "*" :: tag :: Nil), f));
+    assertFullFile(f, rangeRequest(Get, Map.singleton("If-None-Match", "W/" :: Nil), f));
+    assertFullFile(f, rangeRequest(Get, Map.singleton("If-None-Match", "" :: Nil), f));
+    // Non-GET/HEAD method must not return 304 for If-None-Match.
+    let files = Map.singleton("file.txt", f);
+    let req = Web.Request.withHeaders(
+        Map.singleton("If-None-Match", tag :: Nil),
+        Web.Request.mk(Web.Method.Post, "/static/file.txt", Map.empty(), ""));
+    assertFullFile(f, Web.StaticFile.conditionalResponse(req, "file.txt", files))
