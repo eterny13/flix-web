@@ -214,6 +214,23 @@ pub mod Web.Request {
                 Err(Web.Response.badRequestJson("invalid path parameter '${name}': expected an integer"))
         }
 
+    /// Returns the path parameter `name` as an Int64, or None if it is
+    /// absent or not an integer.
+    pub def paramInt64(name: String, r: Request): Option[Int64] =
+        match param(name, r) {
+            case Some(s) => Int64.fromString(s)
+            case None => None
+        }
+
+    /// Like `paramInt64`, but returns a ready-made 400 {"error": "..."}
+    /// response when the parameter is absent or not an integer.
+    pub def requireInt64Param(name: String, r: Request): Result[Response, Int64] =
+        match paramInt64(name, r) {
+            case Some(n) => Ok(n)
+            case None =>
+                Err(Web.Response.badRequestJson("invalid path parameter '${name}': expected an integer"))
+        }
+
     /// Returns the query value `name`, or None if absent.
     pub def queryParam(name: String, r: Request): Option[String] =
         Map.get(name, queryParams(r))
@@ -265,6 +282,24 @@ pub mod Web.Request {
     /// absent, invalid, or outside the Int32 range.
     pub def requireInt32QueryParam(name: String, r: Request): Result[Response, Int32] =
         decodeRequiredQueryParam(name, "an integer", Int32.fromString, r)
+
+    /// Returns a query value as an Int64, or None if absent or invalid.
+    /// For unambiguous error handling, use `optionalInt64QueryParam`.
+    pub def queryParamInt64(name: String, r: Request): Option[Int64] =
+        match queryParam(name, r) {
+            case Some(s) => Int64.fromString(s)
+            case None => None
+        }
+
+    /// Returns Ok(None) for an absent parameter, Ok(Some(n)) for a valid
+    /// Int64, or a JSON 400 response for an invalid or overflowing value.
+    pub def optionalInt64QueryParam(name: String, r: Request): Result[Response, Option[Int64]] =
+        decodeOptionalQueryParam(name, "an integer", Int64.fromString, r)
+
+    /// Returns a query value as an Int64, or a JSON 400 response when
+    /// absent, invalid, or outside the Int64 range.
+    pub def requireInt64QueryParam(name: String, r: Request): Result[Response, Int64] =
+        decodeRequiredQueryParam(name, "an integer", Int64.fromString, r)
 
     /// Returns Ok(None) when absent, or Ok(Some(b)) for the exact
     /// lowercase strings "true" or "false". Other values return a JSON 400.
@@ -339,6 +374,27 @@ pub mod Web.Request {
         else
             List.foldLeft(addFormPair, Map.empty(), String.splitOn(substr = "&", raw))
 
+    /// Parses the request body as an HTML form preserving all values per key
+    /// in order.
+    pub def formParamsAll(r: Request): Map[String, List[String]] =
+        parseFormAll(body(r))
+
+    /// Like `formParamsAll`, but returns a ready-made 415 response unless
+    /// the request Content-Type is application/x-www-form-urlencoded.
+    pub def formDecodeAllStrict(r: Request): Result[Response, Map[String, List[String]]] =
+        if (isForm(r))
+            Ok(formParamsAll(r))
+        else
+            Err(Web.Response.errorJson(415, "unsupported media type: expected application/x-www-form-urlencoded"))
+
+    /// Parses a form-encoded body into a multi-map preserving all values for
+    /// repeated keys in order. Empty "&"-delimited segments are skipped.
+    pub def parseFormAll(raw: String): Map[String, List[String]] =
+        if (String.isEmpty(raw))
+            Map.empty()
+        else
+            List.foldLeft(addFormPairAll, Map.empty(), String.splitOn(substr = "&", raw))
+
     /// Decodes one form component ("+" to space, then percent-decoding).
     def decodeFormComponent(s: String): String =
         percentDecode(String.replace(src = "+", dst = " ", s))
@@ -394,6 +450,24 @@ pub mod Web.Request {
     pub def requireInt32FormField(name: String, form: Map[String, String]): Result[Response, Int32] =
         decodeRequiredFormField(name, "an integer", Int32.fromString, form)
 
+    /// Returns the form field `name` as an Int64, or None if absent or invalid.
+    /// For unambiguous error handling, use `optionalInt64FormField`.
+    pub def formFieldInt64(name: String, form: Map[String, String]): Option[Int64] =
+        match formField(name, form) {
+            case Some(s) => Int64.fromString(s)
+            case None => None
+        }
+
+    /// Returns Ok(None) for an absent form field, Ok(Some(n)) for a valid
+    /// Int64, or a JSON 400 response for an invalid or overflowing value.
+    pub def optionalInt64FormField(name: String, form: Map[String, String]): Result[Response, Option[Int64]] =
+        decodeOptionalFormField(name, "an integer", Int64.fromString, form)
+
+    /// Returns a form field as an Int64, or a JSON 400 response when absent,
+    /// invalid, or outside the Int64 range.
+    pub def requireInt64FormField(name: String, form: Map[String, String]): Result[Response, Int64] =
+        decodeRequiredFormField(name, "an integer", Int64.fromString, form)
+
     /// Returns Ok(None) when absent, or Ok(Some(b)) for the exact lowercase
     /// strings "true" or "false". Other values return a JSON 400.
     pub def optionalBoolFormField(name: String, form: Map[String, String]): Result[Response, Option[Bool]] =
@@ -419,6 +493,24 @@ pub mod Web.Request {
                     let rawVal = List.join("=", v :: rest);
                     Map.insert(decodeFormComponent(k), decodeFormComponent(rawVal), acc)
             }
+
+    def addFormPairAll(acc: Map[String, List[String]], pair: String): Map[String, List[String]] =
+        if (String.isEmpty(pair))
+            acc
+        else
+            match String.splitOn(substr = "=", pair) {
+                case Nil => acc
+                case k :: Nil => appendMapValue(decodeFormComponent(k), "", acc)
+                case k :: v :: rest =>
+                    let rawVal = List.join("=", v :: rest);
+                    appendMapValue(decodeFormComponent(k), decodeFormComponent(rawVal), acc)
+            }
+
+    def appendMapValue(key: String, value: String, acc: Map[String, List[String]]): Map[String, List[String]] =
+        match Map.get(key, acc) {
+            case Some(vs) => Map.insert(key, List.append(vs, value :: Nil), acc)
+            case None => Map.insert(key, value :: Nil, acc)
+        }
 
     /// Searches header entries case-insensitively and returns the first value.
     def findHeader(targetLower: String, entries: List[(String, List[String])]): Option[String] =
@@ -497,6 +589,14 @@ pub mod Web.Request {
         else
             List.foldLeft(addPair, Map.empty(), String.splitOn(substr = "&", raw))
 
+    /// Parses a raw query string into a multi-map preserving all values for
+    /// repeated keys in order. Empty "&"-delimited segments are skipped.
+    pub def parseQueryAll(raw: String): Map[String, List[String]] =
+        if (String.isEmpty(raw))
+            Map.empty()
+        else
+            List.foldLeft(addPairAll, Map.empty(), String.splitOn(substr = "&", raw))
+
     /// Adds one "k=v" pair to the query map `acc`, percent-decoding key and value.
     /// Empty segments (e.g. from "a=1&&b=2" or trailing "&") are skipped.
     def addPair(acc: Map[String, String], pair: String): Map[String, String] =
@@ -509,5 +609,17 @@ pub mod Web.Request {
                 case k :: v :: rest =>
                     let rawVal = List.join("=", v :: rest);
                     Map.insert(percentDecode(k), percentDecode(rawVal), acc)
+            }
+
+    def addPairAll(acc: Map[String, List[String]], pair: String): Map[String, List[String]] =
+        if (String.isEmpty(pair))
+            acc
+        else
+            match String.splitOn(substr = "=", pair) {
+                case Nil            => acc
+                case k :: Nil       => appendMapValue(percentDecode(k), "", acc)
+                case k :: v :: rest =>
+                    let rawVal = List.join("=", v :: rest);
+                    appendMapValue(percentDecode(k), percentDecode(rawVal), acc)
             }
 }

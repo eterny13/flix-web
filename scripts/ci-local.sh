@@ -13,6 +13,9 @@ java -jar "$FLIX_JAR" --version
 echo "=== release preflight tests ==="
 sh "$ROOT/scripts/test-release-preflight.sh"
 sh "$ROOT/scripts/test-fixture-tools.sh"
+python3 "$ROOT/scripts/test-verify-published.py"
+python3 "$ROOT/scripts/test-check-release-sync.py"
+python3 "$ROOT/scripts/check-release-sync.py"
 
 echo "=== job: core ==="
 cd "$ROOT/packages/flix-web-core"

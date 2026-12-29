@@ -174,6 +174,10 @@ pub mod Web.Response {
     pub def ok(body: String): Response =
         mk(200, "text/plain; charset=utf-8", body)
 
+    /// 200 with an HTML UTF-8 body.
+    pub def html(body: String): Response =
+        mk(200, "text/html; charset=utf-8", body)
+
     /// 200 with a JSON body.
     pub def json(body: String): Response =
         mk(200, "application/json; charset=utf-8", body)
@@ -233,6 +237,18 @@ pub mod Web.Response {
     pub def forbidden(): Response =
         errorJson(403, "Forbidden")
 
+    /// 409 Conflict, as {"error": message}.
+    pub def conflictJson(message: String): Response =
+        errorJson(409, message)
+
+    /// 422 Unprocessable Entity, as {"error": message}.
+    pub def unprocessableEntityJson(message: String): Response =
+        errorJson(422, message)
+
+    /// 429 Too Many Requests, as {"error": message}.
+    pub def tooManyRequestsJson(message: String): Response =
+        errorJson(429, message)
+
     /// 500 Internal Server Error, as {"error": "Internal Server Error"}.
     pub def internalServerError(): Response =
         errorJson(500, "Internal Server Error")
@@ -240,6 +256,10 @@ pub mod Web.Response {
     /// 501 Not Implemented, as {"error": "Not Implemented"}.
     pub def notImplemented(): Response =
         errorJson(501, "Not Implemented")
+
+    /// 503 Service Unavailable, as {"error": "Service Unavailable"}.
+    pub def serviceUnavailable(): Response =
+        errorJson(503, "Service Unavailable")
 
     /// 304 Not Modified: no body, used for conditional GET responses.
     pub def notModified(): Response =

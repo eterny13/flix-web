@@ -90,6 +90,11 @@ pub mod Web.Route {
                 }
         }
 
+    /// Converts a route table into a single Handler so global middleware can
+    /// wrap all responses, including router-generated 404 and 405 responses.
+    pub def routerHandler(routes: List[Route]): Handler =
+        req -> router(routes, req)
+
     /// Finds the first route matching both method and pattern.
     /// Returns the handler together with the path parameters.
     /// HEAD falls back to GET when no explicit HEAD route exists.
