@@ -56,9 +56,30 @@ pub mod Web.Middleware {
             else
                 h(req)
 
+    /// Rejects POST / PUT / PATCH requests whose Content-Type is not
+    /// application/x-www-form-urlencoded with 415, before the handler runs.
+    /// Other methods pass through.
+    pub def requireForm(): Middleware =
+        h -> req ->
+            let hasBody = match Web.Request.method(req) {
+                case Post => true
+                case Put => true
+                case Patch => true
+                case _ => false
+            };
+            if (hasBody and not Web.Request.isForm(req))
+                Web.Response.errorJson(415, "unsupported media type: expected application/x-www-form-urlencoded")
+            else
+                h(req)
+
     /// Applies the middleware to the handler of every route in the table.
     /// Note: 404 and 405 are produced by the router, not by a handler,
     /// so they do not pass through route middleware.
     pub def wrapRoutes(mw: Middleware, routes: List[Route]): List[Route] =
         List.map(r -> Web.Route.mk(Web.Route.method(r), Web.Route.pattern(r), mw(Web.Route.handlerFn(r))), routes)
+
+    /// Wraps the entire router as a single Handler so middleware runs on
+    /// matched routes as well as router-generated 404 and 405 responses.
+    pub def wrapRouter(mw: Middleware, routes: List[Route]): Handler =
+        mw(Web.Route.routerHandler(routes))
 }

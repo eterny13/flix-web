@@ -4,3 +4,6 @@ artifact/
 flix.jar
 .DS_Store
 /tmp/flix-web-integration/
+crash_report_*.txt
+__pycache__/
+*.pyc

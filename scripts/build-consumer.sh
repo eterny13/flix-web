@@ -80,16 +80,25 @@ printf 'asset-data' > assets/hello.txt
 printf 'SECRET=1' > assets/.env
 cat > src/Main.flix <<'FLIX'
 use core::Web.Route.{Route, get, post, group}
-use core::Web.Response.{ok, mk, binary, addHeader, withHeader, clearCookie}
-use core::Web.Request.{queryParam, body, optionalInt32QueryParam, optionalBoolQueryParam, formDecodeStrict, requireFormField, optionalInt32FormField, optionalBoolFormField}
-use core::Web.Cors.{apply => corsApply, defaultConfig, withAllowOrigins, withAllowHeaders}
-use core::Web.Middleware.requireJson
+use core::Web.Response.{ok, mk, binary, addHeader, withHeader, clearCookie, html, conflictJson}
+use core::Web.Request.{queryParam, body, optionalInt32QueryParam, optionalBoolQueryParam, requireInt64QueryParam, formDecodeStrict, formDecodeAllStrict, requireFormField, optionalInt32FormField, optionalBoolFormField}
+use core::Web.Cors.{apply => corsApply, defaultConfig, withAllowOrigins, withAllowHeaders, withAllowCredentials}
+use core::Web.Middleware.{requireJson, requireForm, wrapRouter, withDefaultResponseHeader}
 use core::Web.StaticFile.{StaticFiles, fileHandler}
 use jdk::loadStaticDir
 use jdk::serve
 use jdk::serveOn
 use jdk::serveOnWithLimit
 use jdk::serveWithLimit
+use jdk::serveHandlerOnWithLimit
+use jdk::start
+use jdk::startOn
+use jdk::startWithLimit
+use jdk::startOnWithLimit
+use jdk::startHandlerOnWithLimit
+use jdk::serverPort
+use jdk::stopServer
+use jdk::Server
 
 def routes(files: StaticFiles): List[Route] =
     List.append(group("/api",
@@ -97,9 +106,20 @@ def routes(files: StaticFiles): List[Route] =
         get("/query", req -> ok(
             Option.getWithDefault("", queryParam("q", req)) + "/" +
             Option.getWithDefault("", queryParam("lang", req)))) ::
+        get("/id64", req -> match requireInt64QueryParam("id", req) {
+            case Err(r) => r
+            case Ok(n) => ok("${n}")
+        }) ::
+        get("/page", _ -> html("<h1>ok</h1>")) ::
+        get("/conflict", _ -> conflictJson("exists")) ::
+        get("/crash", req -> ok("${String.charAt(0, body(req))}")) ::
         get("/utf8", _ -> ok("日本語")) ::
         post("/echo", req -> ok(body(req))) ::
         post("/strict-json", requireJson()(req -> ok(body(req)))) ::
+        post("/tags", requireForm()(req -> match formDecodeAllStrict(req) {
+            case Err(r) => r
+            case Ok(m) => ok(List.join(",", Option.getWithDefault(Nil, Map.get("tag", m))))
+        })) ::
         post("/form", req -> match formDecodeStrict(req) {
             case Err(r) => r
             case Ok(form) => match requireFormField("name", form) {
@@ -132,22 +152,36 @@ def routes(files: StaticFiles): List[Route] =
         get("/no-content", _ -> mk(204, "text/plain", "must-not-leak")) ::
         get("/reset-content", _ -> mk(205, "text/plain", "must-not-leak")) ::
         get("/not-modified", _ -> mk(304, "text/plain", "must-not-leak")) :: Nil),
-        corsApply(withAllowHeaders("Content-Type" :: Nil, withAllowOrigins("https://allowed.example" :: Nil, defaultConfig())),
-            get("/api/cors", _ ->
-                addHeader("vArY", "Accept-Language, origin",
-                    addHeader("Vary", "Accept-Encoding", ok("cors")))) ::
-            get("/api/cors/bare", _ -> ok("bare")) ::
-            get("/api/cors/star", _ -> addHeader("Vary", "*", ok("star"))) ::
-            get("/api/cors/not-modified", _ ->
-                addHeader("Vary", "Accept-Encoding", mk(304, "text/plain", ""))) :: Nil))
+        List.append(
+            corsApply(withAllowHeaders("Content-Type" :: Nil, withAllowOrigins("https://allowed.example" :: Nil, defaultConfig())),
+                get("/api/cors", _ ->
+                    addHeader("vArY", "Accept-Language, origin",
+                        addHeader("Vary", "Accept-Encoding", ok("cors")))) ::
+                get("/api/cors/bare", _ -> ok("bare")) ::
+                get("/api/cors/star", _ -> addHeader("Vary", "*", ok("star"))) ::
+                get("/api/cors/not-modified", _ ->
+                    addHeader("Vary", "Accept-Encoding", mk(304, "text/plain", ""))) :: Nil),
+            corsApply(withAllowCredentials(true, defaultConfig()),
+                get("/api/cors/creds", _ -> ok("creds")) :: Nil)))
 
 // Compile against all documented server entry points. Only the loopback/
-// ephemeral configurable-limit variant is run to avoid port conflicts.
+// ephemeral configurable-limit Handler variant is run to avoid port conflicts.
 pub def serveWithDefaults(): Unit \ IO = serve(8080, routes(Map.empty()))
 pub def serveOnWithDefaults(): Unit \ IO = serveOn("127.0.0.1", 8080, routes(Map.empty()))
 pub def serveWithConfiguredLimit(): Unit \ IO = serveWithLimit(8080, 64, routes(Map.empty()))
+pub def serveOnWithConfiguredLimit(): Unit \ IO = serveOnWithLimit("127.0.0.1", 8080, 64, routes(Map.empty()))
+pub def startDefaults(): Server \ IO = start(8080, routes(Map.empty()))
+pub def startOnDefaults(): Server \ IO = startOn("127.0.0.1", 8080, routes(Map.empty()))
+pub def startWithConfiguredLimit(): Server \ IO = startWithLimit(8080, 64, routes(Map.empty()))
+pub def startOnWithConfiguredLimit(): Server \ IO = startOnWithLimit("127.0.0.1", 8080, 64, routes(Map.empty()))
+pub def startHandlerLifecycle(): Unit \ IO =
+    let s = startHandlerOnWithLimit("127.0.0.1", 0, 64, wrapRouter(withDefaultResponseHeader("X-Global", "1"), routes(Map.empty())));
+    let _ = serverPort(s);
+    stopServer(s, 0)
 
-def main(): Unit \ IO = serveOnWithLimit("127.0.0.1", 0, 64, routes(loadStaticDir("assets")))
+def main(): Unit \ IO =
+    serveHandlerOnWithLimit("127.0.0.1", 0, 64,
+        wrapRouter(withDefaultResponseHeader("X-Global", "1"), routes(loadStaticDir("assets"))))
 FLIX
 
 echo "=== Mounted consumer compile ==="
@@ -476,6 +510,48 @@ fi
 check TRACE /api/health 501 '{"error":"Not Implemented"}'
 if ! tr -d '\r' < headers.txt | grep -qi '^Connection: close$'; then
     echo "FAIL: unrecognized method must return 501 with Connection: close" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+
+# Exercise 0.11.0 / 0.10.0 features across the mounted package boundary.
+expect_global() {
+    if ! tr -d '\r' < headers.txt | grep -qi '^X-Global: 1$'; then
+        echo "FAIL: missing global wrapRouter header X-Global: 1" >&2
+        cat headers.txt >&2
+        exit 1
+    fi
+}
+check GET /api/health 200 mounted-consumer-ready
+expect_global
+check GET /no-such-route 404 '{"error":"Not Found"}'
+expect_global
+check POST /api/health 405 '{"error":"Method Not Allowed"}'
+expect_global
+
+check GET '/api/id64?id=9007199254740993' 200 '9007199254740993'
+check GET '/api/id64?id=abc' 400 "{\"error\":\"invalid query parameter 'id': expected an integer\"}"
+check POST /api/tags 200 'flix,web' \
+    -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data-binary 'tag=flix&tag=web'
+check POST /api/tags 415 '{"error":"unsupported media type: expected application/x-www-form-urlencoded"}' \
+    -H 'Content-Type: text/plain' \
+    --data-binary 'tag=flix'
+check GET /api/page 200 '<h1>ok</h1>'
+if ! tr -d '\r' < headers.txt | grep -qi '^Content-Type: text/html; charset=utf-8$'; then
+    echo "FAIL: html response missing text/html content type" >&2
+    cat headers.txt >&2
+    exit 1
+fi
+check GET /api/conflict 409 '{"error":"exists"}'
+check GET /api/cors/creds 200 creds -H 'Origin: null'
+expect_no_allowed_origin
+expect_vary origin
+check OPTIONS /api/cors/creds 403 '{"error":"CORS origin not allowed"}' \
+    -H 'Origin: null' -H 'Access-Control-Request-Method: GET'
+check GET /api/crash 500 '{"error":"Internal Server Error"}'
+if ! tr -d '\r' < headers.txt | grep -qi '^Connection: close$'; then
+    echo "FAIL: unhandled exception must return 500 with Connection: close" >&2
     cat headers.txt >&2
     exit 1
 fi

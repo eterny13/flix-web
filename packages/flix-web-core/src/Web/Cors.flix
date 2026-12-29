@@ -137,7 +137,7 @@ pub mod Web.Cors {
             let res = match Web.Request.headerValues("Origin", req) {
                 case Nil => h(req)
                 case rawOrigin :: Nil =>
-                    let origin = String.trim(rawOrigin);
+                    let origin = trimOws(rawOrigin);
                     if (String.isEmpty(origin) or not originAllowed(config, origin))
                         if (isPreflight(req)) Response.errorJson(403, "CORS origin not allowed")
                         else h(req)
@@ -152,31 +152,39 @@ pub mod Web.Cors {
             addVary(req, res)
 
     /// Wraps every route in `routes` with the CORS middleware and adds an
-    /// OPTIONS route for each existing pattern, so preflight and plain
-    /// OPTIONS requests can be answered without a catch-all wildcard
-    /// turning unknown paths into 405s.
+    /// OPTIONS route for each distinct normalized pattern that does not
+    /// already define an explicit OPTIONS route, so preflight and plain
+    /// OPTIONS requests work without turning unknown paths into 405s.
     pub def apply(config: CorsConfig, routes: List[Route]): List[Route] =
         let mw = middleware(config);
         let wrapped = Web.Middleware.wrapRoutes(mw, routes);
+        let explicitOptions = List.filterMap(r ->
+            if (Web.Method.eq(Web.Route.method(r), Options))
+                Some(Web.Route.segments(Web.Route.pattern(r)))
+            else
+                None,
+            routes);
         let optionRoutes = List.map(pattern ->
             Web.Route.mk(Options, pattern, optionsResponder(config)),
-            uniquePatterns(routes, Nil));
+            uniquePatterns(routes, explicitOptions, Nil));
         List.append(wrapped, Web.Middleware.wrapRoutes(mw, optionRoutes))
 
     /// Handler used for generated OPTIONS routes (when not a preflight).
     def optionsResponder(config: CorsConfig): Handler =
         _ -> Response.withHeader("Allow", allowMethodsHeader(config), Response.noContent())
 
-    /// Returns the distinct route patterns in route-table order.
-    def uniquePatterns(routes: List[Route], acc: List[String]): List[String] =
+    /// Returns distinct route patterns by normalized segments in route-table
+    /// order, skipping patterns that already have an explicit OPTIONS route.
+    def uniquePatterns(routes: List[Route], skip: List[List[String]], acc: List[String]): List[String] =
         match routes {
             case Nil => List.reverse(acc)
             case r :: rs =>
                 let p = Web.Route.pattern(r);
-                if (List.exists(q -> q == p, acc))
-                    uniquePatterns(rs, acc)
+                let segs = Web.Route.segments(p);
+                if (List.exists(s -> s == segs, skip))
+                    uniquePatterns(rs, skip, acc)
                 else
-                    uniquePatterns(rs, p :: acc)
+                    uniquePatterns(rs, segs :: skip, p :: acc)
         }
 
     /// True if `req` is a CORS preflight request.
@@ -184,12 +192,57 @@ pub mod Web.Cors {
         Web.Method.eq(Web.Request.method(req), Options) and
         not List.isEmpty(Web.Request.headerValues("Access-Control-Request-Method", req))
 
-    /// True if `origin` matches the configured allow-list.
+    /// True if `origin` matches the configured allow-list. Wildcard "*"
+    /// matches only syntactically valid HTTP/origin strings (rejecting
+    /// "null", comma-separated lists, paths, control bytes, and non-ASCII).
     def originAllowed(config: CorsConfig, origin: String): Bool =
         match config {
             case CorsConfig.CorsConfig(x) =>
-                List.exists(allowed -> allowed == "*" or allowed == origin, x#allowOrigins)
+                List.exists(allowed -> allowed == origin or (allowed == "*" and isValidOrigin(origin)), x#allowOrigins)
         }
+
+    /// Trims only HTTP OWS (SP = 32, HTAB = 9) from both ends of `s`,
+    /// preserving control bytes such as BEL so validation rejects them.
+    def trimOws(s: String): String =
+        let isOws = b -> b == 32i8 or b == 9i8;
+        let trimmed = List.reverse(List.dropWhile(isOws, List.reverse(List.dropWhile(isOws, Vector.toList(String.toBytes(s))))));
+        String.fromBytes(List.toVector(trimmed))
+
+    /// Validates an Origin header value as `scheme "://" authority`.
+    def isValidOrigin(origin: String): Bool =
+        match String.indexOf(substr = "://", origin) {
+            case None => false
+            case Some(i) =>
+                let scheme = String.take(i, origin);
+                let authority = String.drop(i + 3, origin);
+                isValidScheme(scheme) and isValidOriginAuthority(authority)
+        }
+
+    /// RFC 3986 scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+    def isValidScheme(scheme: String): Bool =
+        match Vector.toList(String.toBytes(scheme)) {
+            case first :: rest =>
+                isAsciiAlpha(first) and List.forAll(isSchemeByte, rest)
+            case Nil => false
+        }
+
+    def isAsciiAlpha(b: Int8): Bool =
+        (b >= 65i8 and b <= 90i8) or (b >= 97i8 and b <= 122i8)
+
+    def isSchemeByte(b: Int8): Bool =
+        isAsciiAlpha(b) or (b >= 48i8 and b <= 57i8) or b == 43i8 or b == 45i8 or b == 46i8
+
+    /// Authority part of an Origin: non-empty printable ASCII without path,
+    /// query, fragment, userinfo, comma, quote, backslash, or delimiter chars.
+    def isValidOriginAuthority(authority: String): Bool =
+        let bs = Vector.toList(String.toBytes(authority));
+        not List.isEmpty(bs) and List.forAll(isOriginAuthorityByte, bs)
+
+    def isOriginAuthorityByte(b: Int8): Bool =
+        b >= 33i8 and b <= 126i8 and
+        b != 47i8 and b != 63i8 and b != 35i8 and b != 44i8 and b != 64i8 and
+        b != 92i8 and b != 34i8 and b != 39i8 and b != 60i8 and b != 62i8 and
+        b != 123i8 and b != 125i8 and b != 124i8 and b != 94i8 and b != 96i8
 
     /// Validates a preflight request and returns 204 with CORS headers,
     /// or 403 when the requested method/headers are not allowed or ambiguous.

@@ -16,6 +16,10 @@ jobs:
           sh scripts/test-fixture-tools.sh
       - name: Test published-verifier guards (offline)
         run: python3 scripts/test-verify-published.py
+      - name: Check release sync and agent metadata (offline)
+        run: |
+          python3 scripts/test-check-release-sync.py
+          python3 scripts/check-release-sync.py
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
