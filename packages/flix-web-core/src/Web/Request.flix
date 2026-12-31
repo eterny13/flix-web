@@ -369,10 +369,18 @@ pub mod Web.Request {
     /// into a map. Both keys and values are percent-decoded, and "+"
     /// is treated as a space. A pair without "=" gets the empty value.
     pub def parseForm(raw: String): Map[String, String] =
-        if (String.isEmpty(raw))
-            Map.empty()
+        foldPairs(raw, decodeFormComponent, Map.empty(), (m, k, v) -> Map.insert(k, v, m))
+
+    /// Like parseForm, but rejects repeated decoded field names with JSON 400.
+    pub def parseFormUnique(raw: String): Result[Response, Map[String, String]] =
+        parseUniquePairs(raw, decodeFormComponent, "duplicate form field")
+
+    /// Checks the form media type before enforcing unique field names.
+    pub def formDecodeUniqueStrict(r: Request): Result[Response, Map[String, String]] =
+        if (isForm(r))
+            parseFormUnique(body(r))
         else
-            List.foldLeft(addFormPair, Map.empty(), String.splitOn(substr = "&", raw))
+            Err(Web.Response.errorJson(415, "unsupported media type: expected application/x-www-form-urlencoded"))
 
     /// Parses the request body as an HTML form preserving all values per key
     /// in order.
@@ -390,10 +398,7 @@ pub mod Web.Request {
     /// Parses a form-encoded body into a multi-map preserving all values for
     /// repeated keys in order. Empty "&"-delimited segments are skipped.
     pub def parseFormAll(raw: String): Map[String, List[String]] =
-        if (String.isEmpty(raw))
-            Map.empty()
-        else
-            List.foldLeft(addFormPairAll, Map.empty(), String.splitOn(substr = "&", raw))
+        parseAllPairs(raw, decodeFormComponent)
 
     /// Decodes one form component ("+" to space, then percent-decoding).
     def decodeFormComponent(s: String): String =
@@ -480,38 +485,6 @@ pub mod Web.Request {
     def missingFormField(name: String): Response =
         Web.Response.badRequestJson("missing form field '${name}'")
 
-    /// Adds one "k=v" form pair to `acc`, decoding key and value.
-    /// Empty segments (e.g. from "a=1&&b=2" or trailing "&") are skipped.
-    def addFormPair(acc: Map[String, String], pair: String): Map[String, String] =
-        if (String.isEmpty(pair))
-            acc
-        else
-            match String.splitOn(substr = "=", pair) {
-                case Nil => acc
-                case k :: Nil => Map.insert(decodeFormComponent(k), "", acc)
-                case k :: v :: rest =>
-                    let rawVal = List.join("=", v :: rest);
-                    Map.insert(decodeFormComponent(k), decodeFormComponent(rawVal), acc)
-            }
-
-    def addFormPairAll(acc: Map[String, List[String]], pair: String): Map[String, List[String]] =
-        if (String.isEmpty(pair))
-            acc
-        else
-            match String.splitOn(substr = "=", pair) {
-                case Nil => acc
-                case k :: Nil => appendMapValue(decodeFormComponent(k), "", acc)
-                case k :: v :: rest =>
-                    let rawVal = List.join("=", v :: rest);
-                    appendMapValue(decodeFormComponent(k), decodeFormComponent(rawVal), acc)
-            }
-
-    def appendMapValue(key: String, value: String, acc: Map[String, List[String]]): Map[String, List[String]] =
-        match Map.get(key, acc) {
-            case Some(vs) => Map.insert(key, List.append(vs, value :: Nil), acc)
-            case None => Map.insert(key, value :: Nil, acc)
-        }
-
     /// Searches header entries case-insensitively and returns the first value.
     def findHeader(targetLower: String, entries: List[(String, List[String])]): Option[String] =
         match entries {
@@ -584,42 +557,41 @@ pub mod Web.Request {
     /// (without the leading "?") into a map, percent-decoding keys and values.
     /// A pair without "=" gets the empty value.
     pub def parseQuery(raw: String): Map[String, String] =
-        if (String.isEmpty(raw))
-            Map.empty()
-        else
-            List.foldLeft(addPair, Map.empty(), String.splitOn(substr = "&", raw))
+        foldPairs(raw, percentDecode, Map.empty(), (m, k, v) -> Map.insert(k, v, m))
 
     /// Parses a raw query string into a multi-map preserving all values for
     /// repeated keys in order. Empty "&"-delimited segments are skipped.
     pub def parseQueryAll(raw: String): Map[String, List[String]] =
-        if (String.isEmpty(raw))
-            Map.empty()
-        else
-            List.foldLeft(addPairAll, Map.empty(), String.splitOn(substr = "&", raw))
+        parseAllPairs(raw, percentDecode)
 
-    /// Adds one "k=v" pair to the query map `acc`, percent-decoding key and value.
-    /// Empty segments (e.g. from "a=1&&b=2" or trailing "&") are skipped.
-    def addPair(acc: Map[String, String], pair: String): Map[String, String] =
-        if (String.isEmpty(pair))
-            acc
-        else
-            match String.splitOn(substr = "=", pair) {
-                case Nil            => acc
-                case k :: Nil       => Map.insert(percentDecode(k), "", acc)
-                case k :: v :: rest =>
-                    let rawVal = List.join("=", v :: rest);
-                    Map.insert(percentDecode(k), percentDecode(rawVal), acc)
-            }
+    /// Like parseQuery, but rejects repeated decoded names with JSON 400.
+    pub def parseQueryUnique(raw: String): Result[Response, Map[String, String]] =
+        parseUniquePairs(raw, percentDecode, "duplicate query parameter")
 
-    def addPairAll(acc: Map[String, List[String]], pair: String): Map[String, List[String]] =
-        if (String.isEmpty(pair))
-            acc
-        else
-            match String.splitOn(substr = "=", pair) {
-                case Nil            => acc
-                case k :: Nil       => appendMapValue(percentDecode(k), "", acc)
-                case k :: v :: rest =>
-                    let rawVal = List.join("=", v :: rest);
-                    appendMapValue(percentDecode(k), percentDecode(rawVal), acc)
-            }
+    /// Split before decoding so escaped delimiters remain part of the data.
+    /// All duplicate policies use the same rules for flags and empty segments.
+    def foldPairs(raw: String, decode: String -> String, init: a, add: (a, String, String) -> a): a =
+        List.foldLeft((acc, pair) ->
+            if (String.isEmpty(pair))
+                acc
+            else
+                match String.splitOn(substr = "=", pair) {
+                    case Nil => acc
+                    case k :: vs => add(acc, decode(k), decode(List.join("=", vs)))
+                }, init, String.splitOn(substr = "&", raw))
+
+    def parseUniquePairs(raw: String, decode: String -> String, message: String): Result[Response, Map[String, String]] =
+        foldPairs(raw, decode, Ok(Map.empty()), (acc, k, v) -> match acc {
+            case Err(res) => Err(res)
+            case Ok(m) =>
+                if (Map.memberOf(k, m))
+                    Err(Web.Response.badRequestJson(message))
+                else
+                    Ok(Map.insert(k, v, m))
+        })
+
+    def parseAllPairs(raw: String, decode: String -> String): Map[String, List[String]] =
+        let reversed = foldPairs(raw, decode, Map.empty(), (m, k, v) ->
+            Map.insert(k, v :: Option.getWithDefault(Nil, Map.get(k, m)), m));
+        Map.map(List.reverse, reversed)
 }

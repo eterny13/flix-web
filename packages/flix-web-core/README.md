@@ -15,6 +15,27 @@ The core of a thin, Ktor-style web library for Flix. It contains only pure routi
 - `Web.StaticFile` — pure static-file support: `safeRelativePath` (percent-decodes and rejects `..`, absolute paths, drive letters, backslashes and NUL), `contentType` (extension -> `Content-Type`, e.g. `.html` / `.css` / `.js` / `.png`, with a charset on text types), `extension`, and an in-memory `StaticFiles` table (`file` / `lookup` / `response` / `conditionalResponse` / `fileHandler`). Each file gets a deterministic strong `etag`; `conditionalResponse` handles `If-None-Match` -> 304 (including weak and list forms) and single byte ranges on GET (`Range: bytes=start-end`, `start-`, `-suffix`) -> 206 with `Content-Range`, or 416 with `bytes */total` when unsatisfiable, plus `Accept-Ranges: bytes`. HEAD ignores Range while still supporting conditional ETag responses. Reading the disk is the adapter's job; `fileHandler` serves `GET /static/*` from the table and answers 404 for missing or unsafe paths.
 - `Web.App` — the demo route table. `GET /`, JSON `GET /health`, `GET /users/{id}`, `GET /search?q=...`, `POST /users` (201), JSON `POST /echo` (400 for malformed JSON), typed JSON `POST /users-json` (201; 400 for bad JSON; 415 unless `Content-Type` is JSON), `PUT /users/{id}` (JSON body, integer id; 200 echo, 400, or 415), `DELETE /users/{id}` (204), `GET /redirect`, `GET /set-cookie`, `GET /cookie`, `POST /form` (415 unless form-encoded), and `GET /static/*` (404 unless `appWith` was given files). Every demo response carries `X-Content-Type-Options: nosniff` through a middleware.
 
+## 0.12.0 — Reject duplicate query parameters and form fields
+
+Use these `Web.Request` helpers when a field should appear at most once.
+
+- `parseQueryUnique(raw)` and `parseFormUnique(raw)` return
+  `Result[Response, Map[String, String]]`. Repeated names produce JSON 400
+  without echoing the name or value, even if the values are identical.
+- `formDecodeUniqueStrict(req)` first checks for
+  `application/x-www-form-urlencoded`. A missing, ambiguous or unsupported
+  content type produces JSON 415 before the duplicate check.
+
+Names are case-sensitive and compared after decoding. For example,
+`limit=1&%6Cimit=2` is a duplicate. In `a+b=1&a%20b=2`, the names match
+only in a form because a query preserves the literal plus sign.
+Empty segments are ignored. Flags still have an empty value.
+
+Pass `parseQueryUnique` to the JDK 0.11.0 query parser entry points to
+reject duplicates before routing. The standard `parseQuery` and `parseForm`
+keep the last value. Use `parseQueryAll` or `parseFormAll` to keep all
+values in order.
+
 ## 0.11.0: global router wrapping, Int64/multi-value parsers, and CORS origin checks
 
 - **Global router middleware**: `Web.Route.routerHandler(routes)` and
@@ -105,18 +126,19 @@ This package is built as `plain` (the dependency declaration in `flix-web-jdk` s
 
 ## Usage (from a dependent package)
 
-The following manifest targets core 0.11.0. The route-group example below
+The following manifest targets core 0.12.0. The route-group example below
 requires core 0.8.0 or later, typed query helpers require core 0.9.0 or
 later, typed form-field helpers require core 0.10.0 or later, and global
 router wrapping / `Int64` / multi-value parsers require core 0.11.0 or later.
-The JDK adapter 0.10.0 declares core 0.7.0 as its own dependency;
-applications using newer core APIs should select the required core version
+Duplicate rejection requires core 0.12.0 or later.
+The JDK adapter 0.11.0 declares core 0.7.0 as its own dependency.
+Applications using newer core APIs should select the required core version
 explicitly. GitHub dependency resolution requires the corresponding package
 release to be available.
 
 ```toml
 [dependencies]
-"github:eterny13/flix-web-core" = { version = "0.11.0", mount = "core", security = "plain" }
+"github:eterny13/flix-web-core" = { version = "0.12.0", mount = "core", security = "plain" }
 ```
 
 ```flix
@@ -194,9 +216,10 @@ pure `String -> Option[a]` parser and an expected-value description to
 `decodeRequiredQueryParam(name, expected, parse, request)`. These helpers do
 not reflect the raw query value in their 400 error response.
 
-All helpers read the existing decoded query map: duplicate keys retain their
-last value, percent escapes are decoded, and literal `+` remains `+` (unlike
-form-encoded request bodies). No query map or routing behavior changes.
+These helpers read the decoded query map. By default, duplicate keys retain
+their last value, percent escapes are decoded, and literal `+` remains `+`.
+To reject duplicate names, use `parseQueryUnique` on the raw query before
+constructing the request.
 
 ## Content-Type validation (0.9.1)
 
