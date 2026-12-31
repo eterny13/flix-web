@@ -82,6 +82,7 @@ cat > src/Main.flix <<'FLIX'
 use core::Web.Route.{Route, get, post, group}
 use core::Web.Response.{ok, mk, binary, addHeader, withHeader, clearCookie, html, conflictJson}
 use core::Web.Request.{queryParam, body, optionalInt32QueryParam, optionalBoolQueryParam, requireInt64QueryParam, formDecodeStrict, formDecodeAllStrict, requireFormField, optionalInt32FormField, optionalBoolFormField}
+use core::Web.Request.{parseQueryUnique, formDecodeUniqueStrict}
 use core::Web.Cors.{apply => corsApply, defaultConfig, withAllowOrigins, withAllowHeaders, withAllowCredentials}
 use core::Web.Middleware.{requireJson, requireForm, wrapRouter, withDefaultResponseHeader}
 use core::Web.StaticFile.{StaticFiles, fileHandler}
@@ -91,6 +92,8 @@ use jdk::serveOn
 use jdk::serveOnWithLimit
 use jdk::serveWithLimit
 use jdk::serveHandlerOnWithLimit
+use jdk::serveHandlerOnWithQueryParser
+use jdk::startHandlerOnWithQueryParser
 use jdk::start
 use jdk::startOn
 use jdk::startWithLimit
@@ -120,6 +123,10 @@ def routes(files: StaticFiles): List[Route] =
             case Err(r) => r
             case Ok(m) => ok(List.join(",", Option.getWithDefault(Nil, Map.get("tag", m))))
         })) ::
+        post("/unique-form", req -> match formDecodeUniqueStrict(req) {
+            case Err(r) => r
+            case Ok(form) => ok(Option.getWithDefault("", Map.get("name", form)))
+        }) ::
         post("/form", req -> match formDecodeStrict(req) {
             case Err(r) => r
             case Ok(form) => match requireFormField("name", form) {
@@ -179,8 +186,13 @@ pub def startHandlerLifecycle(): Unit \ IO =
     let _ = serverPort(s);
     stopServer(s, 0)
 
+pub def serveHandlerWithConfiguredLimit(): Unit \ IO =
+    serveHandlerOnWithLimit("127.0.0.1", 0, 64, wrapRouter(requireJson(), routes(Map.empty())))
+pub def startWithUniqueQuery(): Server \ IO =
+    startHandlerOnWithQueryParser("127.0.0.1", 0, 64, parseQueryUnique, wrapRouter(requireJson(), routes(Map.empty())))
+
 def main(): Unit \ IO =
-    serveHandlerOnWithLimit("127.0.0.1", 0, 64,
+    serveHandlerOnWithQueryParser("127.0.0.1", 0, 64, parseQueryUnique,
         wrapRouter(withDefaultResponseHeader("X-Global", "1"), routes(loadStaticDir("assets"))))
 FLIX
 
@@ -557,5 +569,20 @@ if ! tr -d '\r' < headers.txt | grep -qi '^Connection: close$'; then
 fi
 
 check GET /api/health 200 mounted-consumer-ready
+
+# Core 0.12.0 / JDK 0.11.0. A query rejection precedes the wrapped
+# router. Form errors come from the route itself.
+check GET '/api/products?limit=1&%6Cimit=2' 400 '{"error":"duplicate query parameter"}'
+if grep -qi '^X-Global:' headers.txt; then
+    echo "FAIL: rejected query reached the wrapped handler" >&2
+    exit 1
+fi
+check GET '/api/query?q=one+two&lang=%2B' 200 'one+two/+'
+expect_global
+check POST /api/unique-form 400 '{"error":"duplicate form field"}' --data-binary 'name=A&n%61me=B'
+expect_global
+check POST /api/unique-form 200 'Jane Doe' --data-binary 'name=Jane+Doe'
+check POST /api/unique-form 415 '{"error":"unsupported media type: expected application/x-www-form-urlencoded"}' \
+    -H 'Content-Type: text/plain' --data-binary 'name=A&name=B'
 
 echo "=== mounted consumer: ALL OK ==="
