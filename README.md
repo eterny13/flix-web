@@ -6,20 +6,21 @@ It follows the officially recommended two-package split. The core stays `plain`,
 
 | Package | Contents | Security |
 |---|---|---|
-| `packages/flix-web-core` | `Request` / `Response` / `Route` types, pure router, cookies, forms, typed `Int32`/`Int64` query/form helpers, multi-value query/form parsers, CORS, redirects/errors, path, query, JSON, and static files | `plain` |
-| `packages/flix-web-jdk` | JDK `HttpServer` adapter; blocking `serve*`, non-blocking `start*` / `serverPort` / `stopServer`, handler entry points (`serveHandler*` / `startHandler*`), configurable request limits, unhandled-exception `500` recovery, and `loadStaticDir` | `unrestricted` (your own code is always treated this way) |
+| `packages/flix-web-core` | `Request` / `Response` / `Route` types, pure router, cookies, forms, typed `Int32`/`Int64` query/form helpers, multi-value query/form parsers, optional duplicate rejection, CORS, redirects/errors, path, query, JSON, and static files | `plain` |
+| `packages/flix-web-jdk` | JDK `HttpServer` adapter; blocking `serve*`, non-blocking `start*` / `serverPort` / `stopServer`, handler entry points (`serveHandler*` / `startHandler*`), custom query parsers, configurable request limits, unhandled-exception `500` recovery, and `loadStaticDir` | `unrestricted` (your own code is always treated this way) |
 
 ## Use it from your Flix application
 
 See the [JDK consumer quickstart](packages/flix-web-jdk/README.md#quickstart-your-own-application)
 for a complete manifest and a loopback-only HTTP server with grouped routes
-and typed query parameters. The example uses the published core 0.11.0 and
-JDK 0.10.0. The standalone adapter continues to declare core 0.7.0; applications
+and typed query parameters. The example uses the published core 0.12.0 and
+JDK 0.11.0. The standalone adapter continues to declare core 0.7.0; applications
 explicitly select core 0.8.0 or later for route groups, 0.9.0 or later for
 typed query helpers and strong-ETag `If-Range` handling, 0.10.0 or later
 for typed form-field helpers, and 0.11.0 or later for `Int64`/multi-value
-request helpers, `routerHandler`, `wrapRouter`, and `requireForm`. Route
-handlers remain pure.
+request helpers, `routerHandler`, `wrapRouter`, and `requireForm`. Select
+core 0.12.0 or later for duplicate query and form field rejection.
+Route handlers remain pure.
 
 ## Layout
 
@@ -84,7 +85,21 @@ GitHub Actions (`.github/workflows/ci.yml`) separates the core, source integrati
 - `jdk` — the adapter's standalone `check` / `test`, resolved against the released core v0.7.0 from GitHub.
 - Mounted-consumer fixture — checks a disposable application using the actual candidate package archives as distinct mounted dependencies, including live HTTP requests through the public server entry point, typed queries, byte-exact binary/UTF-8 responses and framing headers.
 
-## Released: core 0.11.0 and JDK 0.10.0
+## Released: core 0.12.0 and JDK 0.11.0
+
+- **Core 0.12.0** adds `Web.Request.parseQueryUnique`, `parseFormUnique`,
+  and `formDecodeUniqueStrict`. They return JSON 400 for repeated decoded
+  names, including `?limit=1&%6Cimit=2`. The strict form decoder checks
+  the media type first and returns 415 for unsupported content types.
+- **JDK 0.11.0** adds [custom query parsing](packages/flix-web-jdk/README.md#custom-query-parsing)
+  through `startHandlerOnWithQueryParser` and `serveHandlerOnWithQueryParser`.
+  Pass `parseQueryUnique` to reject duplicate names before routing.
+  Existing entry points keep the last value for each name.
+
+The published pair passed the fresh consumer check using the tagged
+quickstart and 12 live HTTP assertions.
+
+## Previous release: core 0.11.0 and JDK 0.10.0
 
 - **Core 0.11.0** tightens CORS origin validation by trimming only HTTP OWS
   (`SP` / `HTAB`) instead of `String.trim` (preserving CTL rejection such as
@@ -204,7 +219,7 @@ core 0.7.0; integration uses the new core sources. Multipart and streaming remai
 
 Flix dependencies only support packages published on GitHub; there are no local-path dependencies. The standalone `flix-web-core` and `flix-web-jdk` repositories were created and their v0.2.0 packages published on 2026-12-03.
 
-Core [v0.11.0](https://github.com/eterny13/flix-web-core/releases/tag/v0.11.0) and JDK [v0.10.0](https://github.com/eterny13/flix-web-jdk/releases/tag/v0.10.0) are released. The adapter's standalone `flix check`/`test` resolve the released core v0.7.0 from GitHub. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
+Core [v0.12.0](https://github.com/eterny13/flix-web-core/releases/tag/v0.12.0) and JDK [v0.11.0](https://github.com/eterny13/flix-web-jdk/releases/tag/v0.11.0) are released. The adapter's standalone `flix check`/`test` resolve the released core v0.7.0 from GitHub. The `Release` workflow (package `core` or `jdk`, plus the version) checks the package, syncs it to the standalone repository, and creates the GitHub release. The `RELEASE_PAT` repository secret needs write access to `eterny13/flix-web-core` and `eterny13/flix-web-jdk`. Release order: core first, then jdk (its CI resolves the released core from GitHub, so a jdk change that needs a new core API goes in a separate PR after the core release).
 
 ## Verify published packages (read-only)
 
@@ -212,7 +227,7 @@ After the intended core and JDK tags have both been released, verify their
 actual GitHub assets and tagged quickstart from a fresh temporary consumer:
 
 ```sh
-python3 scripts/verify-published.py 0.11.0 0.10.0
+python3 scripts/verify-published.py 0.12.0 0.11.0
 ```
 
 Requires Python 3.11+, Java 21, Flix 0.81.0 (resolved using the existing
